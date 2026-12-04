@@ -1,0 +1,27 @@
+[Unit]
+Description=TDS-to-Kerberos Auth Proxy for Looker FIPS
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/tds-proxy.env
+ExecStart=/opt/tds-proxy/tds-proxy \
+  -listen 0.0.0.0:1433 \
+  -backend sql01.lab.internal:1433 \
+  -backend-sni sql01.lab.internal \
+  -cert /opt/tds-proxy/certs/proxy01.crt \
+  -key /opt/tds-proxy/certs/proxy01.key \
+  -backend-ca /opt/tds-proxy/certs/sql01.cer \
+  -keytab /opt/tds-proxy/looker.keytab \
+  -krb5conf /etc/krb5.conf \
+  -krb-user svc_looker \
+  -krb-realm LAB.INTERNAL \
+  -spn MSSQLSvc/sql01.lab.internal:1433 \
+  -proxy-user looker_proxy
+Restart=on-failure
+RestartSec=3
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target
