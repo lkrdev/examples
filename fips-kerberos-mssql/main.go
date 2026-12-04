@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
@@ -175,13 +176,7 @@ func buildTDSError(msg string) []byte {
 	return buf.Bytes()
 }
 
-func mintSPNEGOToken(krbCfg *config.Config, kt *keytab.Keytab, user, realm, spn string) ([]byte, error) {
-	// PA-FX-FAST is disabled for compatibility with keytab auth against AD KDCs without armor.
-	cl := client.NewWithKeytab(user, realm, kt, krbCfg, client.DisablePAFXFAST(true))
-	if err := cl.Login(); err != nil {
-		return nil, fmt.Errorf("kerberos login failed: %w", err)
-	}
-	defer cl.Destroy()
+func mintSPNEGOToken(cl *client.Client, spn string) ([]byte, error) {
 	sc := spnego.SPNEGOClient(cl, spn)
 	// ponytail: assumes single-leg Kerberos AP-REQ fits in one InitSecContext token; loop on 0xED for multi-round SSPI/NTLM.
 	tok, err := sc.InitSecContext()
@@ -245,13 +240,14 @@ func handleConn(
 	backendAddr string,
 	backendTLS *tls.Config,
 	frontendTLS *tls.Config,
-	krbCfg *config.Config,
-	kt *keytab.Keytab,
-	krbUser, krbRealm, spn string,
+	cl *client.Client,
+	spn string,
 	proxyUser, proxyPass string,
 ) {
 	defer clientRaw.Close()
 	remote := clientRaw.RemoteAddr().String()
+	// Bound the handshake phase to prevent slowloris / stalled-socket resource exhaustion.
+	_ = clientRaw.SetDeadline(time.Now().Add(30 * time.Second))
 
 	// 1. Pre-login from Looker
 	ptype, clientPrelogin, err := readTDSMessage(clientRaw)
@@ -267,6 +263,7 @@ func handleConn(
 		return
 	}
 	defer sqlRaw.Close()
+	_ = sqlRaw.SetDeadline(time.Now().Add(30 * time.Second))
 
 	if err := writeTDSMessage(sqlRaw, tdsPacketPrelogin, patchPreloginEncryption(clientPrelogin, tdsEncryptOn)); err != nil {
 		log.Printf("[%s] write backend prelogin error: %v", remote, err)
@@ -324,15 +321,20 @@ func handleConn(
 		gotPass = decodeTDSPassword(login7[ibPass : ibPass+cchPass*2])
 	}
 
+	userHash := sha256.Sum256([]byte(gotUser))
+	expectedUserHash := sha256.Sum256([]byte(proxyUser))
+	passHash := sha256.Sum256([]byte(gotPass))
+	expectedPassHash := sha256.Sum256([]byte(proxyPass))
+
 	// ponytail: single static proxy credential comparison; replace with hashed credential store for multi-tenant deployments.
-	if (subtle.ConstantTimeCompare([]byte(gotUser), []byte(proxyUser)) &
-		subtle.ConstantTimeCompare([]byte(gotPass), []byte(proxyPass))) != 1 {
+	if (subtle.ConstantTimeCompare(userHash[:], expectedUserHash[:]) &
+		subtle.ConstantTimeCompare(passHash[:], expectedPassHash[:])) != 1 {
 		log.Printf("[%s] rejected login for user=%q", remote, gotUser)
 		_ = writeTDSMessage(clientTLS, tdsPacketTabular, buildTDSError("Proxy authentication failed"))
 		return
 	}
 
-	spnegoTok, err := mintSPNEGOToken(krbCfg, kt, krbUser, krbRealm, spn)
+	spnegoTok, err := mintSPNEGOToken(cl, spn)
 	if err != nil {
 		log.Printf("[%s] kerberos/SPNEGO error: %v", remote, err)
 		_ = writeTDSMessage(clientTLS, tdsPacketTabular, buildTDSError("Kerberos proxy auth failed: "+err.Error()))
@@ -351,7 +353,7 @@ func handleConn(
 	}
 
 	log.Printf("[%s] authenticated user=%q -> Kerberos %s@%s SPN=%s (spnego=%d bytes)",
-		remote, gotUser, krbUser, krbRealm, spn, len(spnegoTok))
+		remote, gotUser, cl.Credentials.UserName(), cl.Credentials.Domain(), spn, len(spnegoTok))
 
 	// Consume backend 0xED SSPI accept-completed token; Looker opened a SQL-auth session (auth == null).
 	for {
@@ -374,6 +376,10 @@ func handleConn(
 		}
 		break
 	}
+
+	// Clear handshake deadlines before entering the bidirectional relay so long-running queries stay open.
+	_ = clientRaw.SetDeadline(time.Time{})
+	_ = sqlRaw.SetDeadline(time.Time{})
 
 	// 5. Bidirectional encrypted TDS relay.
 	// No read/write idle timeouts are set: once LOGINACK completes, pooled sockets stay
@@ -423,10 +429,12 @@ func main() {
 		MaxVersion: tls.VersionTLS12,
 		// Keep large TDS writes (>1 KB LOGIN7) in single TLS records so SQL Server does not RST.
 		DynamicRecordSizingDisabled: true,
-		// Restrict to FIPS-approved AES-GCM RSA suites compatible with Looker Conscrypt.
+		// Restrict to FIPS-approved AES-GCM suites compatible with Looker Conscrypt (RSA or ECDSA certs).
 		CipherSuites: []uint16{
 			tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
 			tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+			tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+			tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
 		},
 	}
 
@@ -453,6 +461,13 @@ func main() {
 	if err != nil {
 		log.Fatalf("load keytab: %v", err)
 	}
+	// PA-FX-FAST is disabled for compatibility with keytab auth against AD KDCs without armor.
+	// Share one client across connections so gokrb5 reuses and auto-renews TGT/service tickets.
+	cl := client.NewWithKeytab(*krbUser, *krbRealm, kt, krbCfg, client.DisablePAFXFAST(true))
+	if err := cl.Login(); err != nil {
+		log.Fatalf("kerberos login failed: %v", err)
+	}
+	defer cl.Destroy()
 
 	// Go's net.Listen enables 15s TCP keepalives; under heavy pool concurrency
 	// (e.g., Looker max_connections=75 -> 150+ FDs per pool), raise systemd LimitNOFILE.
@@ -475,6 +490,6 @@ func main() {
 			log.Printf("accept error: %v", err)
 			continue
 		}
-		go handleConn(c, *backendAddr, backendTLS, frontendTLS, krbCfg, kt, *krbUser, *krbRealm, *spn, *proxyUser, pass)
+		go handleConn(c, *backendAddr, backendTLS, frontendTLS, cl, *spn, *proxyUser, pass)
 	}
 }
