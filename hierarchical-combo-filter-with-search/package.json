@@ -14,7 +14,7 @@
         "@looker/embed-sdk": "^2.0.6",
         "@looker/sdk": "^25.20.0",
         "@looker/sdk-node": "^25.20.0",
-        "lodash": "^4.17.21",
+        "lodash": "^4.18.1",
         "next": "16.0.1",
         "react": "19.2.0",
         "react-dom": "19.2.0",
