@@ -322,14 +322,11 @@ Knowledge Catalog sync and CI/CD
 
 **What it publishes**
 
-- Glossary (depth <= 3)
-- Top-level entries:
-  - Groupings
-  - Explore Quick Starts
-  - Fields
-- Searchable metadata
-- Full Looker URLs
-- Definition + related links
+- Glossary (depth <= 3, reused)
+- Optional `lookml-grouping`
+- Quick Starts + `lookml-field`
+- Full URLs + EntryLinks
+- `uv run --env-file .env`
 
 <!-- column: 1 -->
 
@@ -375,6 +372,9 @@ ADK flow: catalog search to Looker MCP
         │
         ▼
   search_entities (:searchEntries, semanticSearch=true)
+        │
+        ▼
+  lookup_entry_links (GET :lookupEntryLinks)
         │
         ▼
   lkr schema context + generate (cached per explore)
@@ -435,7 +435,7 @@ speaker_note: |
 
 <!-- end_slide -->
 
-ADK query rules and `adk run`
+ADK query rules and `adk web`
 ===
 
 - Built-in filter rules: `"12 months"`, `"-Cancelled"`, `"NOT NULL"`
@@ -445,12 +445,12 @@ ADK query rules and `adk run`
 <!-- new_line -->
 
 ```bash
-# Interactive session
-uv run --with "google-adk[mcp]" --with requests \
-  adk run lookml-grouping-links/adk_agent
+# Web UI (pass parent folder of adk_agent/)
+uv run --env-file .env --with "google-adk[mcp]" --with requests \
+  adk web lookml-grouping-links
 
-# Single-shot query
-uv run --with "google-adk[mcp]" --with requests \
+# CLI single-shot
+uv run --env-file .env --with "google-adk[mcp]" --with requests \
   adk run lookml-grouping-links/adk_agent \
   "Using model <model>, find returned revenue for the last 12 months"
 ```
@@ -536,9 +536,10 @@ OAuth2: https://www.lkr.dev/docs/tools/cli/#oauth2-prerequisites
 
 <!-- new_line -->
 
-- Setup and auth guide (README)
+- Setup, env defaults, and FAQ (README)
 - Knowledge Catalog sync script + CI workflow
-- ADK agent (`adk_agent/`) using `search_entities` + Looker MCP
+- Traversal guide (`TRAVERSALS.md`) + `traverse_links.py`
+- ADK agent (`adk web`) + `lookup_entry_links` + Looker MCP
 - Looker extension (`npm run typecheck && npm run build`)
 - Immutable CDN mirror workflow
 

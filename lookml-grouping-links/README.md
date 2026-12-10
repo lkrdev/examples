@@ -127,11 +127,13 @@ uv run --script lookml-grouping-links/traverse_links.py \
 Minimal `uv`-runnable Google ADK agent pairing Knowledge Catalog `:searchEntries` + `GET :lookupEntryLinks`, cached per-explore `lkr schema` generation/validation (with embedded filter and expression rules, plus optional `LOOKER_SKILLS_DIR` loading `lookml-grouping-linking`, `looker-filters`, `looker-expressions`, and `lkr-code-mode`), and Looker-managed MCP (`https://<instance>/mcp` with OAuth 2.1 bearer token):
 
 ```bash
+# Start the ADK Web UI (pass the parent directory containing `adk_agent/`)
+uv run --env-file .env --with "google-adk[mcp]" --with requests adk web lookml-grouping-links
+
+# Or run from the terminal (interactive / single-shot)
 uv run --env-file .env --with "google-adk[mcp]" --with requests adk run lookml-grouping-links/adk_agent
 uv run --env-file .env --with "google-adk[mcp]" --with requests adk run lookml-grouping-links/adk_agent \
   "Using model <model>, find returned revenue for the last 12 months"
-# Or launch the ADK Web UI (pass the parent directory containing `adk_agent/`):
-uv run --env-file .env --with "google-adk[mcp]" --with requests adk web lookml-grouping-links
 ```
 
 ---

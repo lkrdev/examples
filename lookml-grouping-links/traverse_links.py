@@ -43,9 +43,9 @@ def _full_url(base_url: str, raw: str | None) -> str | None:
 
 def traverse(data: dict, grouping_id: str, base_url: str = "") -> dict:
     entities = data.get("entities") or {}
-    groupings = {g["id"]: g for g in entities.get("groupings") or []}
-    fields = {f["id"]: f for f in entities.get("fields") or []}
-    queries = {q["id"]: q for q in entities.get("explore_queries") or []}
+    groupings = {g["id"]: g for g in entities.get("groupings") or [] if "id" in g}
+    fields = {f["id"]: f for f in entities.get("fields") or [] if "id" in f}
+    queries = {q["id"]: q for q in entities.get("explore_queries") or [] if "id" in q}
     if grouping_id not in groupings:
         raise ValueError(
             f"Grouping {grouping_id!r} not found. Available: {sorted(groupings)}"

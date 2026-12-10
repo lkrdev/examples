@@ -596,21 +596,25 @@ class DataplexClient:
         )
 
     def _request(self, method: str, url: str, **kwargs: Any) -> requests.Response:
+        kwargs.setdefault("timeout", 30)
         for attempt in range(5):
-            resp = self.session.request(method, url, timeout=30, **kwargs)
+            resp = self.session.request(method, url, **kwargs)
             if resp.status_code != 429:
                 return resp
             retry_after = resp.headers.get("Retry-After", "")
             delay = float(retry_after) if retry_after.replace(".", "", 1).isdigit() else min(2**attempt, 16)
             time.sleep(delay)
-        return self.session.request(method, url, timeout=30, **kwargs)
+        return self.session.request(method, url, **kwargs)
 
     def resolve_project_number(self, entry_group: str, entry_group_id: str, fallback: str) -> str:
         resp = self._request("GET", f"{API_BASE}/{entry_group}/entries/{entry_group_id}_entry")
         if resp.status_code == 200:
-            resource = (resp.json().get("entrySource") or {}).get("resource") or ""
-            if m := re.match(r"^projects/(\d+)/", resource):
-                return m.group(1)
+            try:
+                resource = (resp.json().get("entrySource") or {}).get("resource") or ""
+                if m := re.match(r"^projects/(\d+)/", resource):
+                    return m.group(1)
+            except ValueError:
+                pass
         return fallback
 
     def _wait_lro(self, op: dict[str, Any]) -> None:
