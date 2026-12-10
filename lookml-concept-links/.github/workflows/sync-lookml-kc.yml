@@ -1,0 +1,81 @@
+# Example workflow: copy to <your-lookml-repo>/.github/workflows/sync-lookml-kc.yml
+# and adjust `SYNC_SCRIPT`, repository secrets/vars, and `--project-name`.
+name: Sync LookML Concepts to Knowledge Catalog
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "**.lkml"
+      - manifest.lkml
+      - .github/workflows/sync-lookml-kc.yml
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Preview planned Knowledge Catalog payloads without mutating Dataplex"
+        type: boolean
+        required: false
+        default: false
+
+env:
+  GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+  DATAPLEX_LOCATION: ${{ vars.DATAPLEX_LOCATION || 'us-central1' }}
+  KC_GLOSSARY_ID: ${{ vars.KC_GLOSSARY_ID || 'lookml-concepts' }}
+  KC_ENTRY_GROUP_ID: ${{ vars.KC_ENTRY_GROUP_ID || 'lookml-concepts' }}
+  LOOKER_BASE_URL: ${{ vars.LOOKER_BASE_URL }}
+  LKR_VERSION: "0.0.71"
+  SYNC_SCRIPT: sync_kc.py
+
+jobs:
+  sync-lookml-kc:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: "read"
+      id-token: "write"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Authenticate to Google Cloud
+        if: inputs.dry_run != true
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          project_id: ${{ env.GCP_PROJECT_ID }}
+
+      - name: Parse LookML concepts and links
+        run: |
+          uvx --from "lkr-dev-cli>=${{ env.LKR_VERSION }}" lkr parse lookml-to-links \
+            --path . \
+            --exclude-hidden \
+            --include-data-dictionary \
+            --output /tmp/lookml_links.json
+
+      - name: Sync to Knowledge Catalog
+        run: |
+          FLAGS=()
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            FLAGS+=(--dry-run)
+          fi
+          uv run --script "${{ env.SYNC_SCRIPT }}" \
+            --links-json /tmp/lookml_links.json \
+            --project "${{ env.GCP_PROJECT_ID }}" \
+            --location "${{ env.DATAPLEX_LOCATION }}" \
+            --glossary "${{ env.KC_GLOSSARY_ID }}" \
+            --entry-group "${{ env.KC_ENTRY_GROUP_ID }}" \
+            --looker-base-url "${{ env.LOOKER_BASE_URL }}" \
+            "${FLAGS[@]}" | tee /tmp/kc_sync_result.json
+
+      - name: Write summary
+        run: |
+          {
+            echo "### LookML → Knowledge Catalog Sync"
+            echo '```json'
+            cat /tmp/kc_sync_result.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

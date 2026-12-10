@@ -1,0 +1,201 @@
+name: Sync Pyodide to CDN
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - .pyodide-version
+      - .github/workflows/sync-pyodide.yml
+  workflow_dispatch:
+    inputs:
+      lkr_version:
+        description: "lkr-dev-cli wheel version to mirror alongside Pyodide"
+        required: false
+        default: "0.0.71"
+
+env:
+  BUCKET_NAME: ${{ secrets.CDN_BUCKET_NAME }}
+  TYPE: examples
+  APP_NAME: pyodide
+  LKR_VERSION: ${{ inputs.lkr_version || '0.0.71' }}
+
+jobs:
+  mirror-pyodide:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: "read"
+      id-token: "write"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Read pinned versions
+        id: ver
+        run: |
+          VER="$(tr -d '[:space:]' < .pyodide-version)"
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "lkr_whl=lkr_dev_cli-${{ env.LKR_VERSION }}-py3-none-any.whl" >> "$GITHUB_OUTPUT"
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          project_id: ${{ secrets.GCP_PROJECT_ID }}
+
+      - name: Set up Cloud SDK
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Check immutable prefixes in GCS
+        id: exists
+        run: |
+          DEST="gs://${{ env.BUCKET_NAME }}/${{ env.TYPE }}/${{ env.APP_NAME }}/${{ steps.ver.outputs.version }}"
+          if gcloud storage ls "${DEST}/pyodide.js" >/dev/null 2>&1; then
+            echo "pyodide_exists=true" >> "$GITHUB_OUTPUT"
+            echo "Pyodide ${{ steps.ver.outputs.version }} already mirrored; skipping core upload."
+          else
+            echo "pyodide_exists=false" >> "$GITHUB_OUTPUT"
+          fi
+          if gcloud storage ls "${DEST}/wheels/${{ steps.ver.outputs.lkr_whl }}" >/dev/null 2>&1; then
+            echo "lkr_exists=true" >> "$GITHUB_OUTPUT"
+            echo "lkr-dev-cli ${{ env.LKR_VERSION }} already mirrored; skipping wheel upload."
+          else
+            echo "lkr_exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download pyodide-core and runtime wheels
+        if: steps.exists.outputs.pyodide_exists == 'false'
+        env:
+          VER: ${{ steps.ver.outputs.version }}
+        run: |
+          ASSET="pyodide-core-${VER}.tar.bz2"
+          BASE_URL="https://github.com/pyodide/pyodide/releases/download/${VER}"
+          mkdir -p dist/pyodide/wheels
+
+          curl -fSL "${BASE_URL}/${ASSET}" -o "/tmp/${ASSET}"
+          DIGEST=$(curl -fsSL "https://api.github.com/repos/pyodide/pyodide/releases/tags/${VER}" \
+            | python3 -c "import json,os,sys; asset='pyodide-core-'+os.environ['VER']+'.tar.bz2'; d=json.load(sys.stdin); print(next((a.get('digest') or '' for a in d.get('assets',[]) if a['name']==asset), ''))")
+          if [ -n "$DIGEST" ]; then
+            echo "${DIGEST#sha256:}  /tmp/${ASSET}" | sha256sum -c -
+          fi
+          tar -xjf "/tmp/${ASSET}" -C dist/pyodide --strip-components=1
+
+          # Mirror Pyodide-built micropip/packaging (root) and pydantic/pydantic_core (wheels/) from the same release lockfile
+          curl -fSL "https://cdn.jsdelivr.net/pyodide/v${VER}/full/pyodide-lock.json" -o /tmp/pyodide-lock.json
+          python3 - <<'PY'
+          import json, os, pathlib, urllib.request
+
+          ver = os.environ["VER"]
+          lock = json.loads(pathlib.Path("/tmp/pyodide-lock.json").read_text())
+          pkgs = lock["packages"]
+          root_out = pathlib.Path("dist/pyodide")
+          wheels_out = pathlib.Path("dist/pyodide/wheels")
+
+          def fetch(name, dest, seen):
+              key = name.lower().replace("_", "-")
+              if key in seen or key not in pkgs:
+                  return
+              seen.add(key)
+              info = pkgs[key]
+              for dep in info.get("depends", []):
+                  fetch(dep, dest, seen)
+              fname = info["file_name"]
+              url = f"https://cdn.jsdelivr.net/pyodide/v{ver}/full/{fname}"
+              print(f"Downloading {url} -> {dest / fname}")
+              urllib.request.urlretrieve(url, dest / fname)
+
+          fetch("micropip", root_out, set())
+          fetch("pydantic", wheels_out, set())
+          PY
+
+      - name: Upload Pyodide core to GCS version prefix
+        if: steps.exists.outputs.pyodide_exists == 'false'
+        uses: google-github-actions/upload-cloud-storage@v2
+        with:
+          process_gcloudignore: false
+          path: dist/pyodide
+          destination: ${{ env.BUCKET_NAME }}/${{ env.TYPE }}/${{ env.APP_NAME }}/${{ steps.ver.outputs.version }}
+          parent: false
+
+      - name: Upload Pyodide core to GCS latest
+        if: steps.exists.outputs.pyodide_exists == 'false'
+        uses: google-github-actions/upload-cloud-storage@v2
+        with:
+          process_gcloudignore: false
+          path: dist/pyodide
+          destination: ${{ env.BUCKET_NAME }}/${{ env.TYPE }}/${{ env.APP_NAME }}/latest
+          parent: false
+
+      - name: Download new lkr-dev-cli wheel and rebuild wheels/index.json
+        if: steps.exists.outputs.lkr_exists == 'false'
+        env:
+          VER: ${{ steps.ver.outputs.version }}
+          LKR_WHL: ${{ steps.ver.outputs.lkr_whl }}
+        run: |
+          mkdir -p dist/wheels
+          python3 -m pip download --no-deps --only-binary=:all: --dest dist/wheels \
+            "lkr-dev-cli==${{ env.LKR_VERSION }}"
+
+          DEST="gs://${{ env.BUCKET_NAME }}/${{ env.TYPE }}/${{ env.APP_NAME }}/${VER}/wheels"
+          LATEST="gs://${{ env.BUCKET_NAME }}/${{ env.TYPE }}/${{ env.APP_NAME }}/latest/wheels"
+          gcloud storage cp "dist/wheels/${{ steps.ver.outputs.lkr_whl }}" "${DEST}/${{ steps.ver.outputs.lkr_whl }}"
+          gcloud storage cp "dist/wheels/${{ steps.ver.outputs.lkr_whl }}" "${LATEST}/${{ steps.ver.outputs.lkr_whl }}"
+
+          # Index only the active lkr-dev-cli wheel plus the mirrored Pyodide dependency wheels
+          curl -fSL "https://cdn.jsdelivr.net/pyodide/v${VER}/full/pyodide-lock.json" -o /tmp/pyodide-lock.json
+          python3 - <<'PY'
+          import json, os, pathlib
+
+          lock = json.loads(pathlib.Path("/tmp/pyodide-lock.json").read_text())
+          pkgs = lock["packages"]
+          names = {os.environ["LKR_WHL"]}
+
+          def collect(name, seen):
+              key = name.lower().replace("_", "-")
+              if key in seen or key not in pkgs:
+                  return
+              seen.add(key)
+              info = pkgs[key]
+              for dep in info.get("depends", []):
+                  collect(dep, seen)
+              names.add(info["file_name"])
+
+          collect("pydantic", set())
+          pathlib.Path("/tmp/index.json").write_text(json.dumps(sorted(names), indent=2) + "\n")
+          PY
+          gcloud storage cp /tmp/index.json "${DEST}/index.json"
+          gcloud storage cp /tmp/index.json "${LATEST}/index.json"
+
+      - name: Invalidate Cloud CDN manifests
+        if: steps.exists.outputs.pyodide_exists == 'false' || steps.exists.outputs.lkr_exists == 'false'
+        run: |
+          if [ "${{ steps.exists.outputs.pyodide_exists }}" = "false" ]; then
+            gcloud compute url-maps invalidate-cdn-cache ${{ secrets.CDN_URL_MAP }} \
+              --project ${{ secrets.GCP_PROJECT_ID }} \
+              --path=/${{ env.TYPE }}/${{ env.APP_NAME }}/latest/* \
+              --async
+          else
+            gcloud compute url-maps invalidate-cdn-cache ${{ secrets.CDN_URL_MAP }} \
+              --project ${{ secrets.GCP_PROJECT_ID }} \
+              --path=/${{ env.TYPE }}/${{ env.APP_NAME }}/${{ steps.ver.outputs.version }}/wheels/index.json \
+              --async
+            gcloud compute url-maps invalidate-cdn-cache ${{ secrets.CDN_URL_MAP }} \
+              --project ${{ secrets.GCP_PROJECT_ID }} \
+              --path=/${{ env.TYPE }}/${{ env.APP_NAME }}/latest/wheels/index.json \
+              --async
+          fi
+
+      - name: Output CDN links
+        env:
+          CDN_HOST: ${{ vars.CDN_HOST }}
+        run: |
+          VER="${{ steps.ver.outputs.version }}"
+          {
+            echo "### Pyodide CDN Mirror"
+            echo ""
+            echo "- Pinned: ${CDN_HOST}/${{ env.TYPE }}/${{ env.APP_NAME }}/${VER}/pyodide.js"
+            echo "- Latest: ${CDN_HOST}/${{ env.TYPE }}/${{ env.APP_NAME }}/latest/pyodide.js"
+            echo "- Wheels: ${CDN_HOST}/${{ env.TYPE }}/${{ env.APP_NAME }}/${VER}/wheels/"
+            echo "- lkr-dev-cli wheel: ${CDN_HOST}/${{ env.TYPE }}/${{ env.APP_NAME }}/${VER}/wheels/${{ steps.ver.outputs.lkr_whl }}"
+          } >> "$GITHUB_STEP_SUMMARY"
