@@ -5,7 +5,7 @@ const webpack = require("webpack");
 const pyodideVersion = fs
   .readFileSync(path.resolve(__dirname, "../../.pyodide-version"), "utf8")
   .trim();
-const lkrVersion = process.env.LKR_VERSION || "0.0.71";
+const lkrVersion = process.env.LKR_VERSION || "0.0.72";
 const pyodideCdnBase =
   process.env.PYODIDE_CDN_BASE ||
   `https://cdn.lkr.dev/examples/pyodide/${pyodideVersion}`;
@@ -25,8 +25,12 @@ module.exports = {
   module: {
     rules: [
       {
+        test: /(\.py|iframeBridge\.js)$/,
+        type: "asset/source",
+      },
+      {
         test: /\.(ts|tsx|js)$/,
-        exclude: /node_modules/,
+        exclude: [/node_modules/, /iframeBridge\.js$/],
         use: {
           loader: "babel-loader",
           options: {

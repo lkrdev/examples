@@ -1,6 +1,6 @@
 # Example workflow: copy to <your-lookml-repo>/.github/workflows/sync-lookml-kc.yml
 # and adjust `SYNC_SCRIPT`, repository secrets/vars, and `--project-name`.
-name: Sync LookML Concepts to Knowledge Catalog
+name: Sync LookML Groupings to Knowledge Catalog
 
 on:
   push:
@@ -21,10 +21,10 @@ on:
 env:
   GCP_PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
   DATAPLEX_LOCATION: ${{ vars.DATAPLEX_LOCATION || 'us-central1' }}
-  KC_GLOSSARY_ID: ${{ vars.KC_GLOSSARY_ID || 'lookml-concepts' }}
-  KC_ENTRY_GROUP_ID: ${{ vars.KC_ENTRY_GROUP_ID || 'lookml-concepts' }}
+  KC_GLOSSARY_ID: ${{ vars.KC_GLOSSARY_ID || 'lookml-groupings' }}
+  KC_ENTRY_GROUP_ID: ${{ vars.KC_ENTRY_GROUP_ID || 'lookml-groupings' }}
   LOOKER_BASE_URL: ${{ vars.LOOKER_BASE_URL }}
-  LKR_VERSION: "0.0.71"
+  LKR_VERSION: "0.0.72"
   SYNC_SCRIPT: sync_kc.py
 
 jobs:
@@ -48,7 +48,7 @@ jobs:
           workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           project_id: ${{ env.GCP_PROJECT_ID }}
 
-      - name: Parse LookML concepts and links
+      - name: Parse LookML groupings and links
         run: |
           uvx --from "lkr-dev-cli>=${{ env.LKR_VERSION }}" lkr parse lookml-to-links \
             --path . \

@@ -8,32 +8,38 @@
 """Minimal Google ADK agent: Knowledge Catalog search -> `lkr schema` -> Looker-managed MCP.
 
 Flow:
-  1. `search_entities` (`:searchEntries`) finds top-level LookML fields, Quick Starts, and concepts.
-  2. `lkr_schema_context` finds the right model/explore and modeled fields.
-  3. `lkr_schema_generate` loads the exact per-explore JSON Schema.
-  4. `lkr_schema_validate` checks the query JSON (must pass before running).
-  5. Looker-managed MCP (`https://<instance>/mcp`) runs the validated query.
+  1. `search_entities` (`:searchEntries`) finds top-level LookML fields, Quick Starts, and groupings.
+  2. `lookup_entry_links` (`GET :lookupEntryLinks`) follows `definition` / `related` / cross-grouping links.
+  3. `lkr_schema_context` finds the right model/explore and modeled fields.
+  4. `lkr_schema_generate` loads the exact per-explore JSON Schema.
+  5. `lkr_schema_validate` checks the query JSON (must pass before running).
+  6. Looker-managed MCP (`https://<instance>/mcp`) runs the validated query.
 
 Prerequisites:
   - Enable desired tools and register an OAuth client in Looker Admin
     (Admin -> Platform -> Model Context Protocol).
   - Install `lkr` on PATH with Looker API credentials configured.
 
-Run with `uv` + `adk run`:
-  export GOOGLE_API_KEY="your_gemini_api_key"
-  export GCP_PROJECT_ID="your-gcp-project"
-  export DATAPLEX_LOCATION="us-central1"
-  export LOOKER_MCP_URL="https://your-instance.looker.app/mcp"
-  export LOOKER_MCP_TOKEN="your_oauth_access_token"
-  export LOOKERSDK_BASE_URL="https://your-instance.looker.app"
-  export LOOKERSDK_CLIENT_ID="your_client_id"
-  export LOOKERSDK_CLIENT_SECRET="your_client_secret"
+Run with `uv` + `--env-file` + `adk run`:
+  # .env
+  #   GOOGLE_API_KEY=your_gemini_api_key
+  #   GCP_PROJECT_ID=your-gcp-project
+  #   DATAPLEX_LOCATION=us-central1
+  #   LOOKER_MCP_URL=https://your-instance.looker.app/mcp
+  #   LOOKER_MCP_TOKEN=your_oauth_access_token
+  #   LOOKERSDK_BASE_URL=https://your-instance.looker.app
+  #   LOOKERSDK_CLIENT_ID=your_client_id
+  #   LOOKERSDK_CLIENT_SECRET=your_client_secret
+  #   LOOKER_SKILLS_DIR=/path/to/lkrdev-cli/skills  # optional; injects SKILL.md files
 
   # Interactive CLI
-  uv run --with "google-adk[mcp]" --with requests adk run lookml-concept-links/adk_agent
+  uv run --env-file .env --with "google-adk[mcp]" --with requests adk run lookml-grouping-links/adk_agent
+
+  # Web UI (point `adk web` at the parent directory containing `adk_agent/`)
+  uv run --env-file .env --with "google-adk[mcp]" --with requests adk web lookml-grouping-links
 
   # Single-shot query
-  uv run --with "google-adk[mcp]" --with requests adk run lookml-concept-links/adk_agent \
+  uv run --env-file .env --with "google-adk[mcp]" --with requests adk run lookml-grouping-links/adk_agent \
     "Using model <model>, find returned revenue for the last 12 months"
 """
 
@@ -61,7 +67,7 @@ CACHE_DIR = Path(
 )
 CACHE_TTL_SECONDS = int(os.environ.get("SCHEMA_CACHE_TTL_SECONDS", "3600"))
 SKILL_FILES = (
-    "lookml-concept-linking/SKILL.md",
+    "lookml-grouping-linking/SKILL.md",
     "looker-filters/SKILL.md",
     "looker-expressions/SKILL.md",
     "lkr-code-mode/SKILL.md",
@@ -70,13 +76,14 @@ _WARMED = False
 
 QUERY_RULES = """
 Mandatory workflow:
-1. Call search_entities to find top-level LookML fields, Quick Starts, and concepts.
-2. Call lkr_schema_context(model, prompt) to pick the best explore and modeled fields.
-3. Call lkr_schema_generate(model, explore) to inspect the exact allowed fields and types.
-4. Prefer modeled fields over dynamic_fields; never invent field names.
-5. Call lkr_schema_validate(model, explore, query_json) and fix every error until valid=true.
-6. Only after valid=true, execute the query via the Looker-managed MCP tool.
-7. Report only returned rows, errors, and catalog links.
+1. Call search_entities to find top-level LookML fields, Quick Starts, and groupings.
+2. Call lookup_entry_links on glossary terms or fields to inspect definition, related, and cross-grouping links.
+3. Call lkr_schema_context(model, prompt) to pick the best explore and modeled fields.
+4. Call lkr_schema_generate(model, explore) to inspect the exact allowed fields and types.
+5. Prefer modeled fields over dynamic_fields; never invent field names.
+6. Call lkr_schema_validate(model, explore, query_json) and fix every error until valid=true.
+7. Only after valid=true, execute the query via the Looker-managed MCP tool.
+8. Report only returned rows, errors, and catalog links.
 
 Filter expressions (query body "filters", NO outer LookML quotes):
 - Dates: "12 months", "this year", "30 days", "2025/01/01 to 2025/12/31".
@@ -139,38 +146,81 @@ def _run_lkr(args: list[str]) -> dict[str, Any]:
     return {"output": res.stdout.strip()[:24000]}
 
 
-def _kc_search(body: dict[str, Any]) -> dict[str, Any] | str:
-    """POST to Dataplex `:searchEntries`; returns JSON dict or error string."""
+def _kc_request(
+    method: str,
+    suffix: str,
+    *,
+    json_body: dict[str, Any] | None = None,
+    params: dict[str, Any] | None = None,
+) -> dict[str, Any] | str:
+    """Call a Dataplex project/location REST endpoint; returns JSON dict or error string."""
     project = os.environ.get("GCP_PROJECT_ID", "").strip()
     if not project:
         return "GCP_PROJECT_ID is not set."
     location = os.environ.get("DATAPLEX_LOCATION", "global").strip()
     url = (
         f"{API_BASE}/projects/{quote(project, safe='')}"
-        f"/locations/{quote(location, safe='')}:searchEntries"
+        f"/locations/{quote(location, safe='')}{suffix}"
     )
     try:
         token = _gcp_token()
     except RuntimeError as exc:
         return f"GCP token error: {exc}"
     try:
-        resp = requests.post(
+        resp = requests.request(
+            method,
             url,
             headers={
                 "Authorization": f"Bearer {token}",
                 "Content-Type": "application/json",
             },
-            json=body,
+            json=json_body,
+            params=params,
             timeout=30,
         )
     except requests.RequestException as exc:
-        return f"searchEntries request failed: {exc}"
+        return f"{suffix} request failed: {exc}"
     if resp.status_code >= 400:
-        return f"searchEntries HTTP {resp.status_code}: {resp.text[:300]}"
+        return f"{suffix} HTTP {resp.status_code}: {resp.text[:300]}"
     try:
         return resp.json()
     except ValueError as exc:
-        return f"searchEntries returned invalid JSON: {exc}"
+        return f"{suffix} returned invalid JSON: {exc}"
+
+
+def _kc_search(body: dict[str, Any]) -> dict[str, Any] | str:
+    """POST to Dataplex `:searchEntries`; returns JSON dict or error string."""
+    return _kc_request("POST", ":searchEntries", json_body=body)
+
+
+def lookup_entry_links(
+    entry: str,
+    link_type: str = "",
+    page_size: int = 10,
+) -> dict[str, Any]:
+    """Follow Dataplex `GET :lookupEntryLinks` (definition, related, or cross-grouping links)."""
+    params: dict[str, Any] = {
+        "entry": entry,
+        "pageSize": max(1, min(page_size, 10)),
+    }
+    if lt := link_type.strip():
+        params["entryLinkTypes"] = (
+            lt
+            if "/" in lt
+            else f"projects/dataplex-types/locations/global/entryLinkTypes/{lt}"
+        )
+    payload = _kc_request("GET", ":lookupEntryLinks", params=params)
+    if isinstance(payload, str):
+        return {"error": payload}
+    links = [
+        {
+            "name": el.get("name"),
+            "link_type": str(el.get("entryLinkType") or "").rsplit("/", 1)[-1],
+            "entries": [r.get("name") for r in (el.get("entryReferences") or [])],
+        }
+        for el in (payload.get("entryLinks") or [])
+    ]
+    return {"entry": entry, "count": len(links), "entry_links": links}
 
 
 def search_entities(query: str, page_size: int = 10) -> dict[str, Any]:
@@ -410,6 +460,7 @@ root_agent = LlmAgent(
     ),
     tools=[
         search_entities,
+        lookup_entry_links,
         lkr_schema_context,
         lkr_schema_generate,
         lkr_schema_validate,

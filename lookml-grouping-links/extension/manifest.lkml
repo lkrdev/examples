@@ -1,7 +1,7 @@
-project_name: "lookml-concept-links"
+project_name: "lookml-grouping-links"
 
-application: lookml-concept-links {
-  label: "LookML Concept Links"
+application: lookml-grouping-links {
+  label: "LookML Grouping Links"
   file: "dist/bundle.js"
   # For local dev with `npm run dev`:
   # url: "https://localhost:8080/bundle.js"
