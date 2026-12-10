@@ -124,7 +124,7 @@ const App: React.FC = () => {
 
   const hostOrigin = String(hostApi?.lookerHostData?.hostUrl || "");
 
-  const { data: projects } = useSWR<ProjectItem[]>(
+  const { data: projects, error: projectsError } = useSWR<ProjectItem[]>(
     core40SDK ? ["all_projects"] : null,
     async () => {
       const list = await core40SDK!.ok(core40SDK!.all_projects("id,name"));
@@ -258,7 +258,7 @@ const App: React.FC = () => {
         settled.forEach((res, idx) => {
           const key = targets[idx].key;
           if (res.status === "fulfilled") {
-            if (!res.value.data?.hidden) {
+            if (res.value.data && !res.value.data.hidden) {
               lookmlModelExplores[res.value.id] = res.value.data;
             }
           } else {
@@ -307,7 +307,10 @@ const App: React.FC = () => {
 
   useEffect(() => {
     if (error) console.error("[lookml-concept-links]", error);
-  }, [error]);
+    if (projectsError) {
+      console.error("[lookml-concept-links] Projects load error:", projectsError);
+    }
+  }, [error, projectsError]);
 
   // Only swap srcDoc when the rendered HTML actually changes so focus refreshes never flicker.
   const activeHtml = useMemo(() => {
@@ -323,18 +326,21 @@ const App: React.FC = () => {
       if (e.data.type === "lkr-zoom-state" && typeof e.data.zoom === "number") {
         setZoom(e.data.zoom);
       } else if (e.data.type === "lkr-open-url" && typeof e.data.url === "string") {
-        let target = e.data.url;
         try {
-          const parsed = new URL(target, hostBase ? `${hostBase}/` : undefined);
-          if (hostBase && parsed.origin === new URL(hostBase).origin) {
-            target = `${parsed.pathname}${parsed.search}${parsed.hash}`;
-          } else {
-            target = parsed.href;
+          const parsed = new URL(
+            e.data.url,
+            hostBase ? `${hostBase}/` : undefined,
+          );
+          if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+            const target =
+              hostBase && parsed.origin === new URL(hostBase).origin
+                ? `${parsed.pathname}${parsed.search}${parsed.hash}`
+                : parsed.href;
+            hostApi?.openBrowserWindow(target, "_blank");
           }
         } catch {
-          // Keep raw href when URL parsing fails.
+          // Ignore invalid or unsafe URLs.
         }
-        hostApi?.openBrowserWindow(target, "_blank");
       }
     };
     window.addEventListener("message", onMessage);
@@ -443,6 +449,14 @@ const App: React.FC = () => {
 
       {hostError && (
         <div style={styles.error}>Looker host error: {hostError}</div>
+      )}
+      {projectsError && (
+        <div style={styles.error}>
+          Failed to load projects:{" "}
+          {projectsError instanceof Error
+            ? projectsError.message
+            : String(projectsError)}
+        </div>
       )}
       {error && (
         <div style={styles.error}>

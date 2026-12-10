@@ -63,6 +63,8 @@ function loadScriptOnce(src: string): Promise<void> {
     const script = document.createElement("script");
     script.src = src;
     script.async = true;
+    const nonce = getDocumentNonce();
+    if (nonce) script.nonce = nonce;
     script.onload = () => resolve();
     script.onerror = () => reject(new Error(`Failed to load ${src}`));
     document.head.appendChild(script);
@@ -154,6 +156,8 @@ def _strip_none(obj):
 def _normalize_api_payload(raw):
     data = _strip_none(raw)
     for exp in (data.get("lookml_model_explores") or {}).values():
+        if not exp:
+            continue
         fields = exp.get("fields") or {}
         for sec in ("dimensions", "measures", "filters", "parameters"):
             for f in fields.get(sec) or []:

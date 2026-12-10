@@ -24,6 +24,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -96,20 +97,26 @@ def _resolve_token(explicit: str | None) -> str:
     token = (explicit or os.environ.get("GOOGLE_OAUTH_ACCESS_TOKEN") or "").strip()
     if token:
         return token
-    proc = subprocess.run(
-        ["gcloud", "auth", "print-access-token"],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    return proc.stdout.strip()
+    try:
+        proc = subprocess.run(
+            ["gcloud", "auth", "print-access-token"],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return proc.stdout.strip()
+    except (FileNotFoundError, subprocess.CalledProcessError) as e:
+        raise RuntimeError(
+            "Failed to resolve Google Cloud access token. Ensure 'gcloud' is installed "
+            "and authenticated, or set GOOGLE_OAUTH_ACCESS_TOKEN."
+        ) from e
 
 
 def _load_links(args: argparse.Namespace) -> dict[str, Any]:
     if args.links_json:
         return json.loads(Path(args.links_json).read_text(encoding="utf-8"))
     cmd = [
-        *args.lkr_cmd.split(),
+        *shlex.split(args.lkr_cmd),
         "parse",
         "lookml-to-links",
         "--path",
@@ -568,8 +575,8 @@ class DataplexClient:
         name = op.get("name")
         if not name or op.get("done") is True:
             return
-        for _ in range(30):
-            time.sleep(1.0)
+        for _ in range(60):
+            time.sleep(5.0)
             resp = self.session.get(f"{API_BASE}/{name}", timeout=30)
             resp.raise_for_status()
             cur = resp.json()
