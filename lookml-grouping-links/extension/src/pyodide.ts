@@ -168,9 +168,9 @@ export async function renderLookmlLinksHtml(
     const nonce = getDocumentNonce();
     const nonceAttr = nonce ? ` nonce="${escapeAttr(nonce)}"` : "";
     html = html.replace(
-      /<script>([\s\S]*?)<\/script>\s*(?=<\/body>)/i,
-      (_m, body: string) =>
-        `<script${nonceAttr}>${body}</script>\n<script${nonceAttr}>${iframeBridgeJs}</script>\n`,
+      /<script([^>]*)>([\s\S]*?)<\/script>\s*(?=<\/body>)/i,
+      (_m, attrs: string, body: string) =>
+        `<script${nonceAttr}${attrs}>${body}</script>\n<script${nonceAttr}>${iframeBridgeJs}</script>\n`,
     );
     return html;
   } finally {

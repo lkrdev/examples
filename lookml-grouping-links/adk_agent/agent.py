@@ -32,11 +32,11 @@ Run with `uv` + `--env-file` + `adk run`:
   #   LOOKERSDK_CLIENT_SECRET=your_client_secret
   #   LOOKER_SKILLS_DIR=/path/to/lkrdev-cli/skills  # optional; injects SKILL.md files
 
+  # Web UI (recommended — pass the parent directory containing `adk_agent/`)
+  uv run --env-file .env --with "google-adk[mcp]" --with requests adk web lookml-grouping-links
+
   # Interactive CLI
   uv run --env-file .env --with "google-adk[mcp]" --with requests adk run lookml-grouping-links/adk_agent
-
-  # Web UI (point `adk web` at the parent directory containing `adk_agent/`)
-  uv run --env-file .env --with "google-adk[mcp]" --with requests adk web lookml-grouping-links
 
   # Single-shot query
   uv run --env-file .env --with "google-adk[mcp]" --with requests adk run lookml-grouping-links/adk_agent \
