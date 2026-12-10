@@ -35,6 +35,9 @@ jobs:
         id: ver
         run: |
           VER="$(tr -d '[:space:]' < .pyodide-version)"
+          BUCKET="$(printf '%s' "$BUCKET_NAME" | tr -d '[:space:]')"
+          [ -n "$BUCKET" ] || { echo "CDN_BUCKET_NAME secret is empty" >&2; exit 1; }
+          echo "BUCKET_NAME=${BUCKET}" >> "$GITHUB_ENV"
           echo "version=${VER}" >> "$GITHUB_OUTPUT"
           echo "lkr_whl=lkr_dev_cli-${{ env.LKR_VERSION }}-py3-none-any.whl" >> "$GITHUB_OUTPUT"
 
@@ -51,17 +54,27 @@ jobs:
         id: exists
         run: |
           DEST="gs://${{ env.BUCKET_NAME }}/${{ env.TYPE }}/${{ env.APP_NAME }}/${{ steps.ver.outputs.version }}"
-          if gcloud storage ls "${DEST}/pyodide.js" >/dev/null 2>&1; then
-            echo "pyodide_exists=true" >> "$GITHUB_OUTPUT"
+          ERR_FILE="$(mktemp)"
+          trap 'rm -f "$ERR_FILE"' EXIT
+          check_exists() {
+            if gcloud storage ls "$1" >/dev/null 2>"$ERR_FILE"; then
+              EXISTS=true
+            elif grep -qiE "matched no objects|not found|404" "$ERR_FILE"; then
+              EXISTS=false
+            else
+              cat "$ERR_FILE" >&2
+              exit 1
+            fi
+          }
+          check_exists "${DEST}/pyodide.js"
+          echo "pyodide_exists=${EXISTS}" >> "$GITHUB_OUTPUT"
+          if [ "$EXISTS" = "true" ]; then
             echo "Pyodide ${{ steps.ver.outputs.version }} already mirrored; skipping core upload."
-          else
-            echo "pyodide_exists=false" >> "$GITHUB_OUTPUT"
           fi
-          if gcloud storage ls "${DEST}/wheels/${{ steps.ver.outputs.lkr_whl }}" >/dev/null 2>&1; then
-            echo "lkr_exists=true" >> "$GITHUB_OUTPUT"
+          check_exists "${DEST}/wheels/${{ steps.ver.outputs.lkr_whl }}"
+          echo "lkr_exists=${EXISTS}" >> "$GITHUB_OUTPUT"
+          if [ "$EXISTS" = "true" ]; then
             echo "lkr-dev-cli ${{ env.LKR_VERSION }} already mirrored; skipping wheel upload."
-          else
-            echo "lkr_exists=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Download pyodide-core and runtime wheels
