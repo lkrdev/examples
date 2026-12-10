@@ -126,7 +126,8 @@ def _looker_mcp_url() -> str:
 
 
 def _run_lkr(args: list[str]) -> dict[str, Any]:
-    cmd = ["lkr", *(["--dev"] if os.environ.get("LKR_DEV") else []), *args]
+    use_dev = os.environ.get("LKR_DEV", "").strip().lower() in ("1", "true", "yes")
+    cmd = ["lkr", *(["--dev"] if use_dev else []), *args]
     try:
         res = subprocess.run(
             cmd, check=False, capture_output=True, text=True, timeout=60
@@ -148,18 +149,28 @@ def _kc_search(body: dict[str, Any]) -> dict[str, Any] | str:
         f"{API_BASE}/projects/{quote(project, safe='')}"
         f"/locations/{quote(location, safe='')}:searchEntries"
     )
-    resp = requests.post(
-        url,
-        headers={
-            "Authorization": f"Bearer {_gcp_token()}",
-            "Content-Type": "application/json",
-        },
-        json=body,
-        timeout=30,
-    )
+    try:
+        token = _gcp_token()
+    except RuntimeError as exc:
+        return f"GCP token error: {exc}"
+    try:
+        resp = requests.post(
+            url,
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "application/json",
+            },
+            json=body,
+            timeout=30,
+        )
+    except requests.RequestException as exc:
+        return f"searchEntries request failed: {exc}"
     if resp.status_code >= 400:
         return f"searchEntries HTTP {resp.status_code}: {resp.text[:300]}"
-    return resp.json()
+    try:
+        return resp.json()
+    except ValueError as exc:
+        return f"searchEntries returned invalid JSON: {exc}"
 
 
 def search_entities(query: str, page_size: int = 10) -> dict[str, Any]:
@@ -208,7 +219,10 @@ def _cache_is_fresh(entry: dict[str, Any], kc_update_time: str = "") -> bool:
         return False
     if kc_update_time and entry.get("kc_update_time") != kc_update_time:
         return False
-    age = time.time() - float(entry.get("generated_at", 0))
+    try:
+        age = time.time() - float(entry.get("generated_at", 0))
+    except (ValueError, TypeError):
+        return False
     return age < CACHE_TTL_SECONDS
 
 
@@ -226,15 +240,18 @@ def _read_cached_schema(model: str, explore: str, kc_update_time: str = "") -> d
 
 
 def _write_cached_schema(model: str, explore: str, schema_text: str, kc_update_time: str = "") -> None:
-    CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    payload = {
-        "model": model,
-        "explore": explore,
-        "kc_update_time": kc_update_time,
-        "generated_at": time.time(),
-        "schema": schema_text,
-    }
-    _cache_path(model, explore).write_text(json.dumps(payload), encoding="utf-8")
+    try:
+        CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "model": model,
+            "explore": explore,
+            "kc_update_time": kc_update_time,
+            "generated_at": time.time(),
+            "schema": schema_text,
+        }
+        _cache_path(model, explore).write_text(json.dumps(payload), encoding="utf-8")
+    except OSError as exc:
+        print(f"[lookml_links_agent] Warning: failed to write schema cache: {exc}")
 
 
 def _parse_explore_pair(dp: dict[str, Any]) -> tuple[str, str] | None:
@@ -330,10 +347,16 @@ def lkr_schema_generate(model: str, explore: str) -> dict[str, Any]:
 
 def lkr_schema_validate(model: str, explore: str, query_json: str) -> dict[str, Any]:
     """Validate a query JSON payload via `lkr schema validate` before executing."""
-    try:
-        json.loads(query_json)
-    except json.JSONDecodeError as exc:
-        return {"valid": False, "error": f"Invalid JSON query payload: {exc}"}
+    if not isinstance(query_json, str):
+        try:
+            query_json = json.dumps(query_json)
+        except (TypeError, ValueError) as exc:
+            return {"valid": False, "error": f"Failed to serialize query payload: {exc}"}
+    else:
+        try:
+            json.loads(query_json)
+        except json.JSONDecodeError as exc:
+            return {"valid": False, "error": f"Invalid JSON query payload: {exc}"}
     return _run_lkr(
         [
             "schema",
