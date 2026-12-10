@@ -1,5 +1,5 @@
 {
-  "name": "lookml-concept-links-extension",
+  "name": "lookml-grouping-links-extension",
   "version": "0.1.0",
   "private": true,
   "description": "Looker Extension rendering `lkr parse lookml-to-links --format html` live via Pyodide + SWR",

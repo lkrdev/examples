@@ -38,15 +38,15 @@ speaker_note: |
 | --- | --- |
 | Labels dropped; filters buried | Top-level field entries |
 | Quick Start `query:` hidden | Top-level query entries |
-| `concept:` / `glossary:` unindexed | Glossary tree + concept entries |
+| `grouping:` / `glossary:` unindexed | Glossary tree + grouping entries |
 | Relative URLs; no cross-explore links | Typed links + full Looker URLs |
 
 <!--
 speaker_note: |
   Standard sync works for basic table discovery, but when views and explores are
   dropped into Knowledge Catalog, searchEntities only sees a small set of metadata
-  and LookupContext happens after search. Top-level field, query, and concept
-  entries carry labels, descriptions, filters, concepts, and direct Looker links
+  and LookupContext happens after search. Top-level field, query, and grouping
+  entries carry labels, descriptions, filters, groupings, and direct Looker links
   so people can find a metric and jump straight to it.
 -->
 
@@ -77,7 +77,7 @@ One parser, three outputs
 
 <!--
 speaker_note: |
-  Lead with the why: teams want one place to define concepts (right in LookML) and
+  Lead with the why: teams want one place to define groupings (right in LookML) and
   have catalog search, shareable maps, and the Looker dev loop stay in sync. Using
   the same parser behind the scenes guarantees those three views never drift.
 -->
@@ -143,7 +143,7 @@ lkr parse lookml-to-links --api-json lookml_api.json \
 Expected output:
 
 ```text
-entities: concepts=9, explores=2, fields=65
+entities: groupings=9, explores=2, fields=65
 links:    filtered=40, similar=19, equivalent=1,
           date=23, dimension_group=28, peer=251
 ```
@@ -182,7 +182,7 @@ speaker_note: |
 
 <!-- end_slide -->
 
-LookML: concepts, time, and Quick Starts
+LookML: groupings, time, and Quick Starts
 ===
 
 <!-- column_layout: [1, 1] -->
@@ -203,13 +203,13 @@ dimension_group: created {
 measure: total_sale_price {
   type: sum; sql: ${sale_price} ;;
   tags: ["time:created",
-    "concept:Finance:Revenue"]
+    "grouping:Finance:Revenue"]
 }
 measure: returned_sale_price {
   filters: [status: "Returned"]
   tags: ["time:returned",
-    "concept:Finance:Returns",
-    "concept:Orders:Returns"]
+    "grouping:Finance:Returns",
+    "grouping:Orders:Returns"]
 }
 ```
 
@@ -240,11 +240,11 @@ explore: order_items {
 
 <!-- reset_layout -->
 
-`glossary:`/`concept:` -> trees · 2+ tags -> Cross-Concept · `query:` -> Used in Query
+`grouping:`/`glossary:` -> trees · 2+ tags -> Cross-Grouping · `query:` -> Used in Query
 
 <!--
 speaker_note: |
-  Everything stays in LookML with no sidecar YAML to maintain. Adding two concept:
+  Everything stays in LookML with no sidecar YAML to maintain. Adding two grouping:
   tags to returned_sale_price links Finance:Returns and Orders:Returns together.
 -->
 
@@ -258,7 +258,7 @@ measure: total_sale_price_90d {
   type: sum
   sql: ${sale_price} ;;
   filters: [created_date: "90 days"]
-  tags: ["concept:Finance:Revenue"]
+  tags: ["grouping:Finance:Revenue"]
 }
 measure: total_sale_price_prev_mo {
   type: period_over_period
@@ -294,21 +294,21 @@ Different link types
 | <span style="color: #2563eb">●</span> Similar Measure | Same column, different agg / PoP base |
 | <span style="color: #0d9488">●</span> Equivalent Measure | Same column, agg, filters (incl. bare joins) |
 | <span style="color: #7c3aed">●</span> Date Measure | `time:` tag, PoP time, date filter |
-| <span style="color: #db2777">●</span> Cross-Concept | Two concepts on one field |
+| <span style="color: #db2777">●</span> Cross-Grouping | Two groupings on one field |
 | <span style="color: #64748b">●</span> Dimension Group | Sibling timeframes across explores |
-| <span style="color: #d97706">●</span> Concept Peer | Fields in same concept |
+| <span style="color: #d97706">●</span> Grouping Peer | Fields in same grouping |
 | <span style="color: #4f46e5">●</span> Used in Query | Fields in Explore Quick Start |
 
 <!-- new_line -->
 
 > [!TIP]
-> Use `--exclude-link-type` to hide noisy types (e.g. `concept_peer`).
+> Use `--exclude-link-type` to hide noisy types (e.g. `grouping_peer`).
 
 <!--
 speaker_note: |
   Group measures and dimensions under these link types to catch duplicates, find
-  filtered variants, and see which concepts share fields. JSON output also emits
-  parent-child concept, field-to-concept, and explore links.
+  filtered variants, and see which groupings share fields. JSON output also emits
+  parent-child grouping, field-to-grouping, and explore links.
 -->
 
 <!-- end_slide -->
@@ -322,14 +322,11 @@ Knowledge Catalog sync and CI/CD
 
 **What it publishes**
 
-- Glossary (depth <= 3)
-- Top-level entries:
-  - Concepts
-  - Explore Quick Starts
-  - Fields
-- Searchable metadata
-- Full Looker URLs
-- Definition + related links
+- Glossary (depth <= 3, reused)
+- Optional `lookml-grouping`
+- Quick Starts + `lookml-field`
+- Full URLs + EntryLinks
+- `uv run --env-file .env`
 
 <!-- column: 1 -->
 
@@ -375,6 +372,9 @@ ADK flow: catalog search to Looker MCP
         │
         ▼
   search_entities (:searchEntries, semanticSearch=true)
+        │
+        ▼
+  lookup_entry_links (GET :lookupEntryLinks)
         │
         ▼
   lkr schema context + generate (cached per explore)
@@ -435,7 +435,7 @@ speaker_note: |
 
 <!-- end_slide -->
 
-ADK query rules and `adk run`
+ADK query rules and `adk web`
 ===
 
 - Built-in filter rules: `"12 months"`, `"-Cancelled"`, `"NOT NULL"`
@@ -445,13 +445,13 @@ ADK query rules and `adk run`
 <!-- new_line -->
 
 ```bash
-# Interactive session
-uv run --with "google-adk[mcp]" --with requests \
-  adk run lookml-concept-links/adk_agent
+# Web UI (pass parent folder of adk_agent/)
+uv run --env-file .env --with "google-adk[mcp]" --with requests \
+  adk web lookml-grouping-links
 
-# Single-shot query
-uv run --with "google-adk[mcp]" --with requests \
-  adk run lookml-concept-links/adk_agent \
+# CLI single-shot
+uv run --env-file .env --with "google-adk[mcp]" --with requests \
+  adk run lookml-grouping-links/adk_agent \
   "Using model <model>, find returned revenue for the last 12 months"
 ```
 
@@ -459,7 +459,7 @@ uv run --with "google-adk[mcp]" --with requests \
 speaker_note: |
   Filter and expression rules are embedded right in the agent prompt so it works
   even without LOOKER_SKILLS_DIR. When LOOKER_SKILLS_DIR is set, it loads
-  lookml-concept-linking, looker-filters, looker-expressions, and lkr-code-mode in
+  lookml-grouping-linking, looker-filters, looker-expressions, and lkr-code-mode in
   full. Set LOOKER_MCP_URL (or LOOKERSDK_BASE_URL) and LOOKER_MCP_TOKEN before run.
 -->
 
@@ -536,14 +536,15 @@ OAuth2: https://www.lkr.dev/docs/tools/cli/#oauth2-prerequisites
 
 <!-- new_line -->
 
-- Setup and auth guide (README)
+- Setup, env defaults, and FAQ (README)
 - Knowledge Catalog sync script + CI workflow
-- ADK agent (`adk_agent/`) using `search_entities` + Looker MCP
+- Traversal guide (`TRAVERSALS.md`) + `traverse_links.py`
+- ADK agent (`adk web`) + `lookup_entry_links` + Looker MCP
 - Looker extension (`npm run typecheck && npm run build`)
 - Immutable CDN mirror workflow
 
 <!--
 speaker_note: |
   Defaults to API key auth; link above covers OAuth2 prerequisites. Everything lives
-  under lookml-concept-links/ in this repo.
+  under lookml-grouping-links/ in this repo.
 -->

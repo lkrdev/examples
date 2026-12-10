@@ -1,0 +1,180 @@
+# LookML Grouping Links (Knowledge Catalog + Looker Extension)
+
+Two-fold example built on `lkr parse lookml-to-links` (`lkr-dev-cli>=0.0.72`):
+
+1. **Knowledge Catalog sync (`sync_kc.py`)** + example merge-to-main workflow (`.github/workflows/sync-lookml-kc.yml`) — promotes groupings, Explore Quick Start `query:` blocks, and LookML fields into first-class searchable Dataplex Knowledge Catalog entries, Business Glossary categories/terms, full Looker URLs, and `EntryLinks` back to Looker-synced Explore and View entries.
+2. **Looker Extension (`extension/`)** — TypeScript React shell using `@looker/extension-sdk` (not `@looker/extension-sdk-react`), `swr` (re-fetch on tab focus with a non-flickering loading bar), and self-hosted Pyodide running `lkr.parse.links` + `render_links_html()` directly in the browser.
+
+---
+
+## Looker CLI Authentication
+
+All CLI examples below assume **Looker API key auth** (`LOOKERSDK_BASE_URL`, `LOOKERSDK_CLIENT_ID`, `LOOKERSDK_CLIENT_SECRET`):
+
+```bash
+export LOOKERSDK_BASE_URL="https://your-instance.looker.app"
+export LOOKERSDK_CLIENT_ID="your_client_id"
+export LOOKERSDK_CLIENT_SECRET="your_client_secret"
+```
+
+Prefer OAuth2 instead of API keys? See [OAuth2 prerequisites](https://www.lkr.dev/docs/tools/cli/#oauth2-prerequisites).
+
+---
+
+## Part 1: Knowledge Catalog Sync (`sync_kc.py`)
+
+### Why First-Class Entries?
+
+Standard Looker → Knowledge Catalog sync leaves several LookML parameters unsearchable (buried in column annotations or unindexed Looker aspects):
+
+| Standard Looker → KC Gap | What `sync_kc.py` Publishes |
+| --- | --- |
+| Field `label:` / `label_short` dropped; `tags:`, `filters:`, `sql:` in unsearchable column annotations | First-class `lookml-field` entry with `displayName = label_short \|\| label \|\| name`, searchable `description`, `dataplex-types.global.overview`, and entry-level `lookml-metadata` aspect |
+| Explore Quick Start `query:` blocks not searchable (only `LookupContext` after selection) | First-class `lookml-explore-query` entry with `displayName = label`, dimensions/measures/pivots/filters in `description`, `overview`, and `lookml-metadata` |
+| Grouping/glossary hierarchy & LookML `tags:` not searchable | Dataplex Business Glossary (`GlossaryCategory` up to depth 3 + `GlossaryTerm` leaves) **and** optional first-class `lookml-grouping` entries (override via `--grouping-entry-type` or disable via `--no-grouping-entries`) |
+| Cross-explore/field/query links & relative URLs | `definition` `EntryLinks` (field/query → glossary term), `related` `EntryLinks` (peer measures/dates/queries, term ↔ term, and back-links to existing KC-synced `looker-explore` / `looker-view` entries via `searchEntries`), with **all relative URLs expanded to full URLs** via `--looker-base-url` (or `LOOKERSDK_BASE_URL`) |
+
+> Note: `lkr parse lookml-to-links` JSON currently emits `label`, `label_short`, `description`, `filters`, `groupings`, `canonical_field`, `lookml_link`, `source_links`, `explore_url`, and `data_dictionary_url` (not raw field `synonyms` or `tags` yet).
+
+### Run Locally
+
+```bash
+# Preview planned payloads without calling Dataplex
+uv run --script lookml-grouping-links/sync_kc.py \
+  --path ./path/to/lookml-project \
+  --project my-gcp-project \
+  --location us-central1 \
+  --looker-base-url "$LOOKERSDK_BASE_URL" \
+  --dry-run
+
+# Live sync (uses gcloud auth print-access-token, or pass --gcp-token / GOOGLE_OAUTH_ACCESS_TOKEN)
+uv run --script lookml-grouping-links/sync_kc.py \
+  --path ./path/to/lookml-project \
+  --project my-gcp-project \
+  --location us-central1 \
+  --glossary lookml-groupings \
+  --entry-group lookml-groupings \
+  --looker-base-url "$LOOKERSDK_BASE_URL"
+```
+
+You can also pass `--links-json links.json` instead of `--path` to reuse output from `lkr parse lookml-to-links`, or load defaults from a `.env` file via `uv run --env-file`:
+
+```bash
+uv run --env-file .env --script lookml-grouping-links/sync_kc.py --path ./path/to/lookml-project
+```
+
+Supported env defaults: `GCP_PROJECT_ID`, optional `GCP_PROJECT_NUMBER` (skips the lookup for `@dataplex` term entry names), `DATAPLEX_LOCATION`, `KC_GLOSSARY_ID`, `KC_ENTRY_GROUP_ID`, `KC_GROUPING_ENTRY_TYPE` (default `lookml-grouping`), and `LOOKERSDK_BASE_URL`. Pass `--no-grouping-entries` to skip custom grouping entries and link fields/queries directly to Glossary terms only. If `LOOKERSDK_BASE_URL` includes `:19999`, `sync_kc.py` strips `:19999` so generated browser links work (pass `--looker-base-url` explicitly to override).
+
+### CI/CD Workflow (Merge to `main`)
+
+Copy [`lookml-grouping-links/.github/workflows/sync-lookml-kc.yml`](./.github/workflows/sync-lookml-kc.yml) into `<your-lookml-repo>/.github/workflows/` and copy `sync_kc.py` into that repo (or adjust `SYNC_SCRIPT`). It uses keyless GCP Workload Identity Federation (`google-github-actions/auth@v2`), runs `uvx --from "lkr-dev-cli>=0.0.72" lkr parse lookml-to-links`, and syncs on push to `main` whenever `**.lkml` or `manifest.lkml` changes.
+
+Required GitHub config:
+- **Secrets:** `GCP_PROJECT_ID`, `GCP_WORKLOAD_IDENTITY_PROVIDER`
+- **Vars:** `LOOKER_BASE_URL`, optional `DATAPLEX_LOCATION` (default `us-central1`), `KC_GLOSSARY_ID`, `KC_ENTRY_GROUP_ID`
+
+---
+
+## Part 2: Looker Extension (`extension/`)
+
+Runs `lkr.parse.links.build_lookml_links` + `render_links_html` directly inside Looker using Pyodide hosted on `cdn.lkr.dev` (zero backend server, zero duplicated SVG rendering).
+
+### How It Works
+
+1. Connects via `@looker/extension-sdk` (`connectExtensionHost` + `LookerExtensionSDK.createClient`).
+2. Lists projects (`all_projects`) and remembers the chosen project in `localStorage`.
+3. Discovers models from `*.model.lkml` / `*.model` files via `all_project_files`.
+4. Calls `all_lookml_models`, keeps matching models with at least one non-hidden explore, and fetches each non-hidden explore with `lookml_model_explore` (`Promise.allSettled`, so a broken explore mid-edit shows a warning pill instead of blanking the map).
+5. Uses `swr` with `revalidateOnFocus: true`, `keepPreviousData: true`, and `focusThrottleInterval: 1000` so tabbing back from the LookML IDE refreshes with a thin top progress bar while keeping the previous map visible (and only swaps `srcDoc` when the HTML actually changes).
+6. Injects `<base href="<hostUrl>/" target="_blank">` into the generated HTML so relative `/explore/...`, `/projects/...`, and `/extensions/...` links open directly on your Looker instance.
+
+### Build & Install
+
+```bash
+cd lookml-grouping-links/extension
+npm install
+npm run typecheck
+npm run build
+```
+
+Upload `manifest.lkml` and `dist/bundle.js` into a Looker project (or uncomment `url: "https://localhost:8080/bundle.js"` in `manifest.lkml` and run `npm run dev` for local HTTPS dev).
+
+Optional build-time overrides:
+- `LKR_VERSION=0.0.72` (default)
+- `PYODIDE_CDN_BASE=https://cdn.lkr.dev/examples/pyodide/<version>` (defaults to repo root `.pyodide-version`)
+
+### Pyodide CDN Mirror Workflow
+
+[`.github/workflows/sync-pyodide.yml`](../.github/workflows/sync-pyodide.yml) pins Pyodide via repo root [`.pyodide-version`](../.pyodide-version) (`0.27.8`, Python 3.12), downloads `pyodide-core` + `micropip`/`packaging` + `lkr-dev-cli` + Pyodide's `pydantic`/`pydantic_core` wheels (`sqlglot` and `nodejs_wheel` are stubbed in browser), generates `wheels/index.json`, and uploads to GCS using the standard `/lkrdev-workflows` secrets (`CDN_BUCKET_NAME`, `GCP_WORKLOAD_IDENTITY_PROVIDER`, `GCP_PROJECT_ID`, `CDN_URL_MAP`, and `vars.CDN_HOST`).
+
+---
+
+## Part 3: Traversing Glossary Terms and Grouping Links
+
+See [TRAVERSALS.md](./TRAVERSALS.md) for best practices and Knowledge Catalog REST recipes (`:searchEntries` and `GET :lookupEntryLinks`), or run the local helper directly against `links.json`:
+
+```bash
+uv run --script lookml-grouping-links/traverse_links.py \
+  --links-json links.json \
+  --grouping Finance:Returns \
+  --looker-base-url "$LOOKERSDK_BASE_URL"
+```
+
+---
+
+## Part 4: ADK Agent (`adk_agent/`)
+
+Minimal `uv`-runnable Google ADK agent pairing Knowledge Catalog `:searchEntries` + `GET :lookupEntryLinks`, cached per-explore `lkr schema` generation/validation (with embedded filter and expression rules, plus optional `LOOKER_SKILLS_DIR` loading `lookml-grouping-linking`, `looker-filters`, `looker-expressions`, and `lkr-code-mode`), and Looker-managed MCP (`https://<instance>/mcp` with OAuth 2.1 bearer token):
+
+```bash
+# Start the ADK Web UI (pass the parent directory containing `adk_agent/`)
+uv run --env-file .env --with "google-adk[mcp]" --with requests adk web lookml-grouping-links
+
+# Or run from the terminal (interactive / single-shot)
+uv run --env-file .env --with "google-adk[mcp]" --with requests adk run lookml-grouping-links/adk_agent
+uv run --env-file .env --with "google-adk[mcp]" --with requests adk run lookml-grouping-links/adk_agent \
+  "Using model <model>, find returned revenue for the last 12 months"
+```
+
+---
+
+## Part 5: Slide Deck (`slides/`)
+
+`presenterm` (`catppuccin-mocha`) walkthrough at [slides/talk.md](./slides/talk.md) (with exported [slides/talk.html](./slides/talk.html) and screenshots in `slides/assets/`):
+
+```bash
+presenterm -x --image-protocol sixel lookml-grouping-links/slides/talk.md
+```
+
+---
+
+## FAQ
+
+**Does `sync_kc.py` create Glossary terms, or expect them to already exist?**
+- `sync_kc.py` creates them if missing and **reuses** existing ones if already present. Only Looker's native `looker-explore` / `looker-view` KC sync entries are expected ahead of time if you want back-links (`looker_backlinks: 0` otherwise).
+- `adk_agent/` is read-only and expects entries and Glossary terms to already be synced.
+- `extension/` doesn't touch Knowledge Catalog (reads Looker's API and renders locally in Pyodide).
+- `traverse_links.py` runs offline against `links.json`.
+
+**What if Glossary terms already exist before running `sync_kc.py`?**
+- `sync_kc.py` reads existing categories and terms in `--glossary` before writing. It matches first by normalized hierarchy path (for example `Finance > Returns`), then by unambiguous `displayName` fallback (ambiguous duplicate display names are never guessed).
+- Matched categories and terms are **reused as-is** (not PATCHed), so hand-authored descriptions and stewards aren't overwritten, and all `definition` / `related` `EntryLinks` point straight at the existing term entries.
+
+**Why are Glossary categories capped at depth ≤ 3?**
+- Dataplex Business Glossary limits category nesting to 3 levels. Parent groupings at depth 1–3 become `GlossaryCategory`; leaf groupings and anything at depth ≥ 4 become `GlossaryTerm` under the nearest category ancestor while keeping the full path in `description` and the optional grouping entry.
+
+**Are dimensions and measures different custom entry types?**
+- No — dimensions, measures, filters, and parameters all share **`lookml-field`**, distinguished by `category` and `field_type` inside the `lookml-metadata` aspect. The three custom entry types are `lookml-field`, `lookml-explore-query` (Quick Starts), and optional `lookml-grouping`.
+- `definition` links connect `lookml-field` / `lookml-explore-query` → `GlossaryTerm`. `related` links connect peer fields/queries (`filtered_measure`, `similar_measure`, `equivalent_measure`, `date_measure`, `dimension_group`, `used_in_query`), `GlossaryTerm` ↔ `GlossaryTerm` in `@dataplex` when sharing a field, and optional back-links to Looker-synced `looker-explore` / `looker-view` entries. (`sql_depends_on` Field DAG edges are not synced yet.)
+
+**If groupings are already Glossary terms, why keep `lookml-grouping`?**
+- You don't strictly need it. Today it acts as a richer search card holding clickable multi-field Explore URLs, up to 40 member fields in `description`, the `lookml-metadata` aspect, parent-level nodes (since `GlossaryCategory` can't be targeted by `definition` links), and back-links to `looker-explore`. Override the ID with `--grouping-entry-type` (e.g. `lookml-concept`) or pass `--no-grouping-entries` to link fields and queries directly to Glossary terms only.
+
+**Can I use a `.env` file and avoid looking up `project_number`?**
+- Yes — both `uv run` and `uvx` support `--env-file .env` natively (no `.env` package needed). `sync_kc.py` reads `GCP_PROJECT_ID`, optional `GCP_PROJECT_NUMBER` (otherwise auto-resolved from the EntryGroup's `_entry` resource for `@dataplex` term refs), `DATAPLEX_LOCATION`, `KC_GLOSSARY_ID`, `KC_ENTRY_GROUP_ID`, `KC_GROUPING_ENTRY_TYPE`, and `LOOKERSDK_BASE_URL`.
+
+**Which `lkrdev/cli` skills does `adk_agent/` load?**
+- Setting `LOOKER_SKILLS_DIR` to a checkout of `lkrdev/cli/skills/` injects `lookml-grouping-linking/SKILL.md`, `looker-filters/SKILL.md`, `looker-expressions/SKILL.md`, and `lkr-code-mode/SKILL.md` into the agent instructions.
+
+**What if `dataplex.googleapis.com` returns `HTTP 401 ACCESS_TOKEN_TYPE_UNSUPPORTED`?**
+- Domain admin policy may block certain corporate accounts from calling Dataplex REST directly; authenticate with a domain account permitted for that project (e.g. your sandbox/Argolis admin account).

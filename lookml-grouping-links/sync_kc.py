@@ -6,7 +6,7 @@
 # ///
 """Publish `lkr parse lookml-to-links` output into Dataplex Knowledge Catalog (KC).
 
-Addresses the standard Looker -> KC searchability gaps by promoting concepts,
+Addresses the standard Looker -> KC searchability gaps by promoting groupings,
 Explore Quick Start `query:` blocks, and LookML fields (dimensions, measures,
 filters, parameters) into first-class KC entries with entry-level aspects,
 Business Glossary categories/terms, full Looker URLs, and EntryLinks back to
@@ -41,7 +41,7 @@ REL_LINK_TYPE = "projects/dataplex-types/locations/global/entryLinkTypes/related
 OVERVIEW_ASPECT = "dataplex-types.global.overview"
 META_ASPECT_ID = "lookml-metadata"
 ENTRY_TYPE_IDS = {
-    "concept": "lookml-concept",
+    "grouping": "lookml-grouping",
     "query": "lookml-explore-query",
     "field": "lookml-field",
 }
@@ -152,9 +152,11 @@ def _build_plan(
     glossary_id: str,
     entry_group_id: str,
     base_url: str,
+    grouping_entry_type: str = ENTRY_TYPE_IDS["grouping"],
+    include_grouping_entries: bool = True,
 ) -> dict[str, Any]:
     entities = data.get("entities") or {}
-    concepts: list[dict[str, Any]] = list(entities.get("concepts") or [])
+    groupings: list[dict[str, Any]] = list(entities.get("groupings") or [])
     explores: list[dict[str, Any]] = list(entities.get("explores") or [])
     queries: list[dict[str, Any]] = list(entities.get("explore_queries") or [])
     fields: list[dict[str, Any]] = list(entities.get("fields") or [])
@@ -165,28 +167,31 @@ def _build_plan(
     aspect_key = f"{project}.{location}.{META_ASPECT_ID}"
     explore_by_id = {e["id"]: e for e in explores if "id" in e}
 
-    # Concepts with children at depth <= 3 become GlossaryCategories; leaves & depth >= 4 become GlossaryTerms.
-    parent_ids = {c["parent_id"] for c in concepts if c.get("parent_id")}
+    # Groupings with children at depth <= 3 become GlossaryCategories; leaves & depth >= 4 become GlossaryTerms.
+    parent_ids = {c["parent_id"] for c in groupings if c.get("parent_id")}
     categories: list[dict[str, Any]] = []
     terms: list[dict[str, Any]] = []
     term_entry_by_cid: dict[str, str] = {}
     cat_name_by_cid: dict[str, str] = {}
-    concept_by_id = {c["id"]: c for c in concepts if "id" in c}
+    grouping_by_id = {c["id"]: c for c in groupings if "id" in c}
 
     def _nearest_cat_parent(cid: str | None) -> str:
-        cur = concept_by_id.get(cid) if cid else None
+        cur = grouping_by_id.get(cid) if cid else None
         while cur:
             if cur["id"] in cat_name_by_cid:
                 return cat_name_by_cid[cur["id"]]
-            cur = concept_by_id.get(cur.get("parent_id") or "")
+            cur = grouping_by_id.get(cur.get("parent_id") or "")
         return glossary_name
 
-    for c in sorted(concepts, key=lambda x: (x.get("depth", 1), x.get("id", ""))):
+    for c in sorted(groupings, key=lambda x: (x.get("depth", 1), x.get("id", ""))):
         cid = c["id"]
         depth = int(c.get("depth", 1))
-        path_str = " > ".join(c.get("path") or [c.get("label", cid)])
+        path_parts = list(c.get("path") or [c.get("label", cid)])
+        path_key = tuple(p.strip().lower() for p in path_parts)
+        label_key = str(c.get("label", cid)).strip().lower()
+        path_str = " > ".join(path_parts)
         exp_names = sorted((c.get("explores") or {}).keys())
-        desc = f"LookML concept: {path_str}. Explores: {', '.join(exp_names) or 'none'}."
+        desc = f"LookML grouping: {path_str}. Explores: {', '.join(exp_names) or 'none'}."
         is_cat = cid in parent_ids and depth <= _MAX_GLOSSARY_CAT_DEPTH
         parent_res = _nearest_cat_parent(c.get("parent_id"))
         if is_cat:
@@ -195,7 +200,9 @@ def _build_plan(
             categories.append(
                 {
                     "id": cat_id,
-                    "concept_id": cid,
+                    "grouping_id": cid,
+                    "path_key": path_key,
+                    "label_key": label_key,
                     "body": {
                         "parent": parent_res,
                         "displayName": c.get("label", cid),
@@ -206,13 +213,17 @@ def _build_plan(
         else:
             term_id = _slug(cid, "term")
             term_res = f"{glossary_name}/terms/{term_id}"
-            term_entry_by_cid[cid] = (
+            term_entry = (
                 f"projects/{project}/locations/{location}/entryGroups/@dataplex/entries/{term_res}"
             )
+            term_entry_by_cid[cid] = term_entry
             terms.append(
                 {
                     "id": term_id,
-                    "concept_id": cid,
+                    "grouping_id": cid,
+                    "path_key": path_key,
+                    "label_key": label_key,
+                    "term_entry": term_entry,
                     "body": {
                         "parent": parent_res,
                         "displayName": c.get("label", cid),
@@ -221,71 +232,77 @@ def _build_plan(
                 }
             )
 
+    entry_type_ids = {
+        **{k: v for k, v in ENTRY_TYPE_IDS.items() if k != "grouping"},
+        **({"grouping": grouping_entry_type} if include_grouping_entries else {}),
+    }
+
     def _entry_name(kind: str, raw_id: str) -> tuple[str, str]:
         eid = _slug(raw_id, kind)
         return eid, f"{eg_name}/entries/{eid}"
 
     def _entry_type(kind: str) -> str:
-        return f"projects/{project}/locations/{location}/entryTypes/{ENTRY_TYPE_IDS[kind]}"
+        return f"projects/{project}/locations/{location}/entryTypes/{entry_type_ids[kind]}"
 
     custom_entries: list[dict[str, Any]] = []
     entity_entry_name: dict[str, str] = {}
     explore_links_needed: list[tuple[str, str, str]] = []  # (src_entry, explore_id, view_name)
 
-    for c in concepts:
-        cid = c["id"]
-        eid, ename = _entry_name("concept", cid)
-        entity_entry_name[cid] = ename
-        path_str = " > ".join(c.get("path") or [c.get("label", cid)])
-        exp_lines: list[str] = []
-        exp_urls: list[str] = []
-        all_fields: list[str] = []
-        for ex_id, proj in sorted((c.get("explores") or {}).items()):
-            url = _full_url(base_url, proj.get("explore_url"))
-            if url:
-                exp_urls.append(url)
-            f_list = proj.get("fields") or []
-            all_fields.extend(f_list)
-            exp_lines.append(f"- {_md_link(ex_id, url)} ({len(f_list)} fields)")
-            explore_links_needed.append((ename, ex_id, ""))
-        primary_url = exp_urls[0] if exp_urls else base_url
-        desc = (
-            f"LookML concept {path_str}. "
-            f"Explores: {', '.join(sorted((c.get('explores') or {}).keys()))}. "
-            f"Fields: {', '.join(sorted(set(all_fields))[:40])}."
-        )
-        overview_md = f"## {c.get('label', cid)}\n\n**Path:** `{path_str}`\n\n### Explores\n" + (
-            "\n".join(exp_lines) or "_None_"
-        )
-        custom_entries.append(
-            {
-                "id": eid,
-                "kind": "concept",
-                "raw_id": cid,
-                "body": {
-                    "entryType": _entry_type("concept"),
-                    "entrySource": {
-                        "displayName": c.get("label", cid),
-                        "description": desc,
-                        "system": "LOOKER",
-                        "platform": "LookML",
-                        "resource": primary_url,
-                        "location": location,
-                    },
-                    "aspects": {
-                        OVERVIEW_ASPECT: {"data": {"content": overview_md}},
-                        aspect_key: {
-                            "data": {
-                                "entity_kind": "concept",
-                                "lookml_id": cid,
-                                "concepts": c.get("path") or [cid],
-                                "explore_url": primary_url or "",
-                            }
+    if include_grouping_entries:
+        for c in groupings:
+            cid = c["id"]
+            eid, ename = _entry_name("grouping", cid)
+            entity_entry_name[cid] = ename
+            path_str = " > ".join(c.get("path") or [c.get("label", cid)])
+            exp_lines: list[str] = []
+            exp_urls: list[str] = []
+            all_fields: list[str] = []
+            for ex_id, proj in sorted((c.get("explores") or {}).items()):
+                url = _full_url(base_url, proj.get("explore_url"))
+                if url:
+                    exp_urls.append(url)
+                f_list = proj.get("fields") or []
+                all_fields.extend(f_list)
+                exp_lines.append(f"- {_md_link(ex_id, url)} ({len(f_list)} fields)")
+                explore_links_needed.append((ename, ex_id, ""))
+            primary_url = exp_urls[0] if exp_urls else base_url
+            desc = (
+                f"LookML grouping {path_str}. "
+                f"Explores: {', '.join(sorted((c.get('explores') or {}).keys()))}. "
+                f"Fields: {', '.join(sorted(set(all_fields))[:40])}."
+            )
+            overview_md = f"## {c.get('label', cid)}\n\n**Path:** `{path_str}`\n\n### Explores\n" + (
+                "\n".join(exp_lines) or "_None_"
+            )
+            custom_entries.append(
+                {
+                    "id": eid,
+                    "kind": "grouping",
+                    "raw_id": cid,
+                    "body": {
+                        "entryType": _entry_type("grouping"),
+                        "entrySource": {
+                            "displayName": c.get("label", cid),
+                            "description": desc,
+                            "system": "LOOKER",
+                            "platform": "LookML",
+                            "resource": primary_url,
+                            "location": location,
+                        },
+                        "aspects": {
+                            OVERVIEW_ASPECT: {"data": {"content": overview_md}},
+                            aspect_key: {
+                                "data": {
+                                    "entity_kind": "grouping",
+                                    "lookml_id": cid,
+                                    "groupings": c.get("path") or [cid],
+                                    "explore_url": primary_url or "",
+                                }
+                            },
                         },
                     },
-                },
-            }
-        )
+                }
+            )
 
     for q in queries:
         qid = q["id"]
@@ -297,7 +314,7 @@ def _build_plan(
         meas = q.get("measures") or []
         pivs = q.get("pivots") or []
         flt_txt = _format_filters(q.get("filters"))
-        c_list = q.get("concepts") or []
+        c_list = q.get("groupings") or []
         desc = " ".join(
             part
             for part in (
@@ -307,7 +324,7 @@ def _build_plan(
                 f"Measures: {', '.join(meas)}." if meas else "",
                 f"Pivots: {', '.join(pivs)}." if pivs else "",
                 f"Filters: {flt_txt}." if flt_txt else "",
-                f"Concepts: {', '.join(c_list)}." if c_list else "",
+                f"Groupings: {', '.join(c_list)}." if c_list else "",
             )
             if part
         )
@@ -325,7 +342,7 @@ def _build_plan(
                 "id": eid,
                 "kind": "query",
                 "raw_id": qid,
-                "concepts": c_list,
+                "groupings": c_list,
                 "body": {
                     "entryType": _entry_type("query"),
                     "entrySource": {
@@ -343,7 +360,7 @@ def _build_plan(
                                 "entity_kind": "explore_query",
                                 "lookml_id": qid,
                                 "explore_id": q.get("explore_id") or "",
-                                "concepts": c_list,
+                                "groupings": c_list,
                                 "dimensions": dims,
                                 "measures": meas,
                                 "filters": flt_txt,
@@ -366,7 +383,7 @@ def _build_plan(
         ide_url = _full_url(base_url, f.get("lookml_link"))
         dd_url = _full_url(base_url, f.get("data_dictionary_url"))
         flt_txt = _format_filters(f.get("filters"))
-        c_list = f.get("concepts") or []
+        c_list = f.get("groupings") or []
         ref_links = [
             f"- {sl.get('kind')}: {_md_link(f'{sl.get('file')}:{sl.get('line')}', _full_url(base_url, sl.get('lookml_link')))}"
             for sl in (f.get("source_links") or [])
@@ -379,7 +396,7 @@ def _build_plan(
                 f"LookML {f.get('category', '')}:{f.get('field_type', '')} {f.get('name', '')} in {f.get('explore_id', '')}.",
                 f"Canonical: {f.get('canonical_field', '')}." if f.get("canonical_field") else "",
                 f"Filters: {flt_txt}." if flt_txt else "",
-                f"Concepts: {', '.join(c_list)}." if c_list else "",
+                f"Groupings: {', '.join(c_list)}." if c_list else "",
             )
             if part
         )
@@ -403,7 +420,7 @@ def _build_plan(
                 "id": eid,
                 "kind": "field",
                 "raw_id": fid,
-                "concepts": c_list,
+                "groupings": c_list,
                 "body": {
                     "entryType": _entry_type("field"),
                     "entrySource": {
@@ -424,7 +441,7 @@ def _build_plan(
                                 "category": f.get("category") or "",
                                 "field_type": f.get("field_type") or "",
                                 "canonical_field": f.get("canonical_field") or "",
-                                "concepts": c_list,
+                                "groupings": c_list,
                                 "filters": flt_txt,
                                 "explore_url": f_url or "",
                                 "lookml_link": ide_url or "",
@@ -447,7 +464,7 @@ def _build_plan(
     for edge in links:
         lt = edge.get("link_type")
         src_raw, tgt_raw = edge.get("source", ""), edge.get("target", "")
-        if lt == "concept_link" and src_raw in entity_entry_name and tgt_raw in term_entry_by_cid:
+        if lt == "grouping_link" and src_raw in entity_entry_name and tgt_raw in term_entry_by_cid:
             s, t = entity_entry_name[src_raw], term_entry_by_cid[tgt_raw]
             if (DEF_LINK_TYPE, s, t) not in seen_el:
                 seen_el.add((DEF_LINK_TYPE, s, t))
@@ -490,7 +507,7 @@ def _build_plan(
     dataplex_eg = f"projects/{project}/locations/{location}/entryGroups/@dataplex"
     fields_by_term: dict[str, set[str]] = {}
     for f in fields:
-        for cid in f.get("concepts") or []:
+        for cid in f.get("groupings") or []:
             if cid in term_entry_by_cid:
                 fields_by_term.setdefault(cid, set()).add(f["id"])
     term_cids = sorted(fields_by_term)
@@ -517,6 +534,7 @@ def _build_plan(
     return {
         "glossary_name": glossary_name,
         "entry_group_name": eg_name,
+        "entry_types": entry_type_ids,
         "categories": categories,
         "terms": terms,
         "entries": custom_entries,
@@ -543,13 +561,13 @@ def _aspect_type_body() -> dict[str, Any]:
         {"name": name, "type": typ, "index": idx}
         for idx, (name, typ) in enumerate(fields, start=1)
     ]
-    for idx, arr_name in enumerate(("concepts", "dimensions", "measures"), start=len(fields) + 1):
+    for idx, arr_name in enumerate(("groupings", "dimensions", "measures"), start=len(fields) + 1):
         record_fields.append(
             {
                 "name": arr_name,
                 "type": "array",
                 "index": idx,
-                "arrayItems": {"type": "string"},
+                "arrayItems": {"name": "item", "type": "string"},
             }
         )
     return {
@@ -571,13 +589,41 @@ class DataplexClient:
         )
         self.skipped_links = 0
 
+    @staticmethod
+    def _already_exists(resp: requests.Response) -> bool:
+        return resp.status_code == 409 or (
+            resp.status_code == 400 and "already exists" in resp.text.lower()
+        )
+
+    def _request(self, method: str, url: str, **kwargs: Any) -> requests.Response:
+        kwargs.setdefault("timeout", 30)
+        for attempt in range(5):
+            resp = self.session.request(method, url, **kwargs)
+            if resp.status_code != 429:
+                return resp
+            retry_after = resp.headers.get("Retry-After", "")
+            delay = float(retry_after) if retry_after.replace(".", "", 1).isdigit() else min(2**attempt, 16)
+            time.sleep(delay)
+        return self.session.request(method, url, **kwargs)
+
+    def resolve_project_number(self, entry_group: str, entry_group_id: str, fallback: str) -> str:
+        resp = self._request("GET", f"{API_BASE}/{entry_group}/entries/{entry_group_id}_entry")
+        if resp.status_code == 200:
+            try:
+                resource = (resp.json().get("entrySource") or {}).get("resource") or ""
+                if m := re.match(r"^projects/(\d+)/", resource):
+                    return m.group(1)
+            except ValueError:
+                pass
+        return fallback
+
     def _wait_lro(self, op: dict[str, Any]) -> None:
         name = op.get("name")
-        if not name or op.get("done") is True:
+        if not name or "/operations/" not in name or op.get("done") is True:
             return
         for _ in range(60):
             time.sleep(5.0)
-            resp = self.session.get(f"{API_BASE}/{name}", timeout=30)
+            resp = self._request("GET", f"{API_BASE}/{name}")
             resp.raise_for_status()
             cur = resp.json()
             if cur.get("done"):
@@ -594,12 +640,12 @@ class DataplexClient:
         *,
         update_mask: str | None = None,
     ) -> None:
-        resp = self.session.post(create_url, json=body, timeout=30)
-        if resp.status_code == 409:
+        resp = self._request("POST", create_url, json=body)
+        if self._already_exists(resp):
             if not update_mask:
                 return
             patch_url = f"{update_url}?updateMask={quote(update_mask, safe=',.')}"
-            resp = self.session.patch(patch_url, json=body, timeout=30)
+            resp = self._request("PATCH", patch_url, json=body)
         if resp.status_code >= 400:
             raise RuntimeError(f"HTTP {resp.status_code} {create_url}: {resp.text[:400]}")
         if resp.text:
@@ -607,8 +653,8 @@ class DataplexClient:
 
     def create_entry_link(self, entry_group: str, link_id: str, body: Mapping[str, Any]) -> bool:
         url = f"{API_BASE}/{entry_group}/entryLinks?entryLinkId={quote(link_id, safe='')}"
-        resp = self.session.post(url, json=body, timeout=30)
-        if resp.status_code == 409:
+        resp = self._request("POST", url, json=body)
+        if self._already_exists(resp):
             return True
         if resp.status_code in (400, 403, 404):
             self.skipped_links += 1
@@ -620,6 +666,67 @@ class DataplexClient:
             return False
         resp.raise_for_status()
         return True
+
+    def _list_glossary_items(self, url: str, key: str) -> list[dict[str, Any]]:
+        items: list[dict[str, Any]] = []
+        page_token = ""
+        for _ in range(50):
+            params: dict[str, Any] = {"pageSize": 100}
+            if page_token:
+                params["pageToken"] = page_token
+            resp = self._request("GET", url, params=params)
+            if resp.status_code == 404:
+                return []
+            if resp.status_code >= 400:
+                print(
+                    f"warning: glossary list failed (HTTP {resp.status_code}); creating terms directly",
+                    file=sys.stderr,
+                )
+                return []
+            payload = resp.json()
+            items.extend(payload.get(key) or [])
+            page_token = payload.get("nextPageToken") or ""
+            if not page_token:
+                break
+        return items
+
+    def discover_glossary(
+        self, glossary_name: str
+    ) -> tuple[dict[tuple[str, ...], str], dict[tuple[str, ...], str], dict[str, str]]:
+        """Index existing Glossary categories/terms by normalized path and unambiguous displayName."""
+
+        def _tail(name: str) -> str:
+            return re.sub(r"^projects/[^/]+/", "", name)
+
+        cats = self._list_glossary_items(f"{API_BASE}/{glossary_name}/categories", "categories")
+        terms = self._list_glossary_items(f"{API_BASE}/{glossary_name}/terms", "terms")
+        cat_by_tail = {_tail(c["name"]): c for c in cats if c.get("name")}
+        glossary_tail = _tail(glossary_name)
+
+        def _path_for(item: dict[str, Any]) -> tuple[str, ...]:
+            parts = [str(item.get("displayName") or "").strip().lower()]
+            parent = _tail(str(item.get("parent") or ""))
+            seen: set[str] = set()
+            while parent and parent != glossary_tail and parent in cat_by_tail and parent not in seen:
+                seen.add(parent)
+                cat = cat_by_tail[parent]
+                parts.append(str(cat.get("displayName") or "").strip().lower())
+                parent = _tail(str(cat.get("parent") or ""))
+            return tuple(reversed(parts))
+
+        cats_by_path = {_path_for(c): c["name"] for c in cats if c.get("name")}
+        terms_by_path: dict[tuple[str, ...], str] = {}
+        display_hits: dict[str, list[str]] = {}
+        for t in terms:
+            name = t.get("name")
+            if not name:
+                continue
+            terms_by_path[_path_for(t)] = name
+            dn = str(t.get("displayName") or "").strip().lower()
+            if dn:
+                display_hits.setdefault(dn, []).append(name)
+        unique_display = {dn: names[0] for dn, names in display_hits.items() if len(names) == 1}
+        return cats_by_path, terms_by_path, unique_display
 
     def discover_looker_entries(
         self, project: str, location: str
@@ -634,7 +741,7 @@ class DataplexClient:
             body: dict[str, Any] = {"query": "system=LOOKER", "pageSize": 100}
             if page_token:
                 body["pageToken"] = page_token
-            resp = self.session.post(url, json=body, timeout=30)
+            resp = self._request("POST", url, json=body)
             if resp.status_code >= 400:
                 print(
                     f"warning: searchEntries failed (HTTP {resp.status_code}); skipping Looker back-links",
@@ -680,6 +787,7 @@ def _apply_plan(
     location: str,
     glossary_id: str,
     entry_group_id: str,
+    project_number: str = "",
 ) -> dict[str, int]:
     parent = f"projects/{project}/locations/{location}"
     g_name = plan["glossary_name"]
@@ -688,13 +796,13 @@ def _apply_plan(
     client.upsert(
         f"{API_BASE}/{parent}/glossaries?glossaryId={quote(glossary_id, safe='')}",
         f"{API_BASE}/{g_name}",
-        {"displayName": glossary_id, "description": "LookML concepts synced from lkr parse lookml-to-links."},
+        {"displayName": glossary_id, "description": "LookML groupings synced from lkr parse lookml-to-links."},
         update_mask="displayName,description",
     )
     client.upsert(
         f"{API_BASE}/{parent}/entryGroups?entryGroupId={quote(entry_group_id, safe='')}",
         f"{API_BASE}/{eg_name}",
-        {"displayName": entry_group_id, "description": "First-class LookML concepts, Quick Start queries, and fields."},
+        {"displayName": entry_group_id, "description": "First-class LookML groupings, Quick Start queries, and fields."},
         update_mask="displayName,description",
     )
     client.upsert(
@@ -703,31 +811,48 @@ def _apply_plan(
         _aspect_type_body(),
         update_mask="displayName,description,metadataTemplate",
     )
-    for kind, et_id in ENTRY_TYPE_IDS.items():
+    for kind, et_id in plan["entry_types"].items():
+        display_word = (
+            et_id.removeprefix("lookml-").capitalize() if kind == "grouping" else kind.capitalize()
+        )
         client.upsert(
             f"{API_BASE}/{parent}/entryTypes?entryTypeId={et_id}",
             f"{API_BASE}/{parent}/entryTypes/{et_id}",
             {
-                "displayName": f"LookML {kind.capitalize()}",
+                "displayName": f"LookML {display_word}",
                 "requiredAspects": [{"type": f"{parent}/aspectTypes/{META_ASPECT_ID}"}],
             },
             update_mask="displayName,requiredAspects",
         )
 
-    for cat in plan["categories"]:
-        client.upsert(
-            f"{API_BASE}/{g_name}/categories?categoryId={cat['id']}",
-            f"{API_BASE}/{g_name}/categories/{cat['id']}",
-            cat["body"],
-            update_mask="parent,displayName,description",
-        )
-    for term in plan["terms"]:
-        client.upsert(
-            f"{API_BASE}/{g_name}/terms?termId={term['id']}",
-            f"{API_BASE}/{g_name}/terms/{term['id']}",
-            term["body"],
-            update_mask="parent,displayName,description",
-        )
+    cats_by_path, terms_by_path, unique_term_display = client.discover_glossary(g_name)
+    cat_remap: dict[str, str] = {}
+    entry_remap: dict[str, str] = {}
+    reused = {"categories": 0, "terms": 0}
+    for kind in ("categories", "terms"):
+        for item in plan[kind]:
+            existing = (
+                cats_by_path.get(item["path_key"])
+                if kind == "categories"
+                else terms_by_path.get(item["path_key"]) or unique_term_display.get(item["label_key"])
+            )
+            if existing:
+                if kind == "categories":
+                    cat_remap[f"{g_name}/categories/{item['id']}"] = existing
+                else:
+                    entry_remap[item["term_entry"]] = (
+                        f"projects/{project}/locations/{location}/entryGroups/@dataplex/entries/{existing}"
+                    )
+                reused[kind] += 1
+                continue
+            body = {**item["body"], "parent": cat_remap.get(item["body"]["parent"], item["body"]["parent"])}
+            param = "categoryId" if kind == "categories" else "termId"
+            client.upsert(
+                f"{API_BASE}/{g_name}/{kind}?{param}={item['id']}",
+                f"{API_BASE}/{g_name}/{kind}/{item['id']}",
+                body,
+                update_mask="parent,displayName,description",
+            )
     for entry in plan["entries"]:
         client.upsert(
             f"{API_BASE}/{eg_name}/entries?entryId={entry['id']}",
@@ -736,8 +861,24 @@ def _apply_plan(
             update_mask="entrySource,aspects",
         )
 
+    resolved_project_number = project_number.strip() or client.resolve_project_number(
+        eg_name, entry_group_id, project
+    )
+
+    def _normalize_ref(name: str) -> str:
+        if resolved_project_number != project and "/entryGroups/@dataplex/entries/" in name:
+            return name.replace(f"projects/{project}/", f"projects/{resolved_project_number}/")
+        return name
+
     for link in (*plan["definition_links"], *plan["related_links"]):
-        client.create_entry_link(link["entry_group"], link["id"], link["body"])
+        body = {
+            **link["body"],
+            "entryReferences": [
+                {**ref, "name": _normalize_ref(entry_remap.get(ref["name"], ref["name"]))}
+                for ref in link["body"]["entryReferences"]
+            ],
+        }
+        client.create_entry_link(link["entry_group"], link["id"], body)
 
     # Back-links to existing Looker-synced Explore and View entries discovered via searchEntries.
     explores_map, views_map = client.discover_looker_entries(project, location)
@@ -771,7 +912,9 @@ def _apply_plan(
 
     return {
         "categories": len(plan["categories"]),
+        "reused_categories": reused["categories"],
         "terms": len(plan["terms"]),
+        "reused_terms": reused["terms"],
         "entries": len(plan["entries"]),
         "definition_links": len(plan["definition_links"]),
         "related_links": len(plan["related_links"]),
@@ -785,12 +928,44 @@ def main(argv: Sequence[str] | None = None) -> int:
     src = parser.add_mutually_exclusive_group(required=True)
     src.add_argument("--path", help="Path to local LookML project directory")
     src.add_argument("--links-json", help="Path to pre-generated `lkr parse lookml-to-links` JSON")
-    parser.add_argument("--lkr-cmd", default="uvx --from lkr-dev-cli>=0.0.71 lkr", help="lkr CLI command prefix")
+    parser.add_argument("--lkr-cmd", default="uvx --from lkr-dev-cli>=0.0.72 lkr", help="lkr CLI command prefix")
     parser.add_argument("--project-name", help="Optional LookML project name override for IDE links")
-    parser.add_argument("--project", required=True, help="GCP project ID for Knowledge Catalog")
-    parser.add_argument("--location", default="us-central1", help="Dataplex location")
-    parser.add_argument("--glossary", default="lookml-concepts", help="Dataplex glossary ID")
-    parser.add_argument("--entry-group", default="lookml-concepts", help="Custom EntryGroup ID")
+    parser.add_argument(
+        "--project",
+        default=os.environ.get("GCP_PROJECT_ID") or None,
+        help="GCP project ID for Knowledge Catalog (defaults to GCP_PROJECT_ID)",
+    )
+    parser.add_argument(
+        "--project-number",
+        default=os.environ.get("GCP_PROJECT_NUMBER", ""),
+        help="Optional numeric GCP project number for @dataplex term links (defaults to GCP_PROJECT_NUMBER)",
+    )
+    parser.add_argument(
+        "--location",
+        default=os.environ.get("DATAPLEX_LOCATION", "us-central1"),
+        help="Dataplex location (defaults to DATAPLEX_LOCATION or us-central1)",
+    )
+    parser.add_argument(
+        "--glossary",
+        default=os.environ.get("KC_GLOSSARY_ID", "lookml-groupings"),
+        help="Dataplex glossary ID (defaults to KC_GLOSSARY_ID or lookml-groupings)",
+    )
+    parser.add_argument(
+        "--entry-group",
+        default=os.environ.get("KC_ENTRY_GROUP_ID", "lookml-groupings"),
+        help="Custom EntryGroup ID (defaults to KC_ENTRY_GROUP_ID or lookml-groupings)",
+    )
+    parser.add_argument(
+        "--grouping-entry-type",
+        default=os.environ.get("KC_GROUPING_ENTRY_TYPE", "lookml-grouping"),
+        help="EntryType ID for optional grouping entries (defaults to KC_GROUPING_ENTRY_TYPE or lookml-grouping)",
+    )
+    parser.add_argument(
+        "--grouping-entries",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Create custom grouping entries in addition to Glossary terms (use --no-grouping-entries to link directly to Glossary terms only)",
+    )
     parser.add_argument(
         "--looker-base-url",
         default=os.environ.get("LOOKERSDK_BASE_URL", ""),
@@ -799,6 +974,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--gcp-token", help="Optional OAuth access token (else GOOGLE_OAUTH_ACCESS_TOKEN / gcloud)")
     parser.add_argument("--dry-run", action="store_true", help="Print planned payloads summary without calling Dataplex")
     args = parser.parse_args(argv)
+    if not args.project:
+        parser.error("--project (or GCP_PROJECT_ID) is required")
 
     base_url = _normalize_base_url(args.looker_base_url)
     if not base_url:
@@ -812,10 +989,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         glossary_id=args.glossary,
         entry_group_id=args.entry_group,
         base_url=base_url,
+        grouping_entry_type=args.grouping_entry_type,
+        include_grouping_entries=args.grouping_entries,
     )
     summary = {
         "glossary": plan["glossary_name"],
         "entry_group": plan["entry_group_name"],
+        "entry_types": list(plan["entry_types"].values()),
         "looker_base_url": base_url or "(relative)",
         "categories": len(plan["categories"]),
         "terms": len(plan["terms"]),
@@ -837,6 +1017,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         location=args.location,
         glossary_id=args.glossary,
         entry_group_id=args.entry_group,
+        project_number=args.project_number,
     )
     print(json.dumps({"dry_run": False, "applied": applied}, indent=2))
     return 0
