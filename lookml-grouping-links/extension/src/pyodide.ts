@@ -21,11 +21,6 @@ declare global {
 
 const CDN_BASE = __PYODIDE_CDN_BASE__.replace(/\/+$/, "");
 
-const IFRAME_OVERRIDES_CSS = `<style>
-  .brand { display: none !important; }
-  .legend-bar:not(:has(.legend-pill)) { display: none !important; }
-</style>`;
-
 // Looker runs bundle.js under a nonce-based CSP, and Chrome clears the nonce content
 // attribute after parsing, so capture the IDL `.nonce` property instead of getAttribute("nonce").
 let cachedNonce =
@@ -146,8 +141,11 @@ export async function renderLookmlLinksHtml(
   onStage?: (stage: string) => void,
 ): Promise<string> {
   const pyodide = await ensurePyodideReady(onStage);
+  const nonce = getDocumentNonce();
   pyodide.globals.set("_api_payload_json", apiPayloadJson);
   pyodide.globals.set("_project_name", projectName);
+  pyodide.globals.set("_base_url", hostOrigin);
+  pyodide.globals.set("_nonce", nonce);
   try {
     onStage?.("Linking groupings and fields…");
     await pyodide.runPythonAsync(
@@ -155,27 +153,19 @@ export async function renderLookmlLinksHtml(
     );
     onStage?.("Rendering grouping map…");
     let html = await pyodide.runPythonAsync(
-      "render_links_html(_links_result)",
+      "render_links_html(_links_result, base_url=_base_url or None, nonce=_nonce or None, show_brand=False)",
     );
-    // Inject <base> so relative /explore, /projects, and /extensions links open on the Looker host,
-    // plus tiny CSS hiding the duplicate brand label and empty LINKS row.
-    const baseTag = /^https?:\/\//i.test(hostOrigin)
-      ? `<base href="${escapeAttr(`${hostOrigin.replace(/\/+$/, "")}/`)}" target="_blank">`
-      : "";
-    html = html.replace("<head>", `<head>${baseTag}${IFRAME_OVERRIDES_CSS}`);
-    // Stamp the outer Looker document's CSP nonce onto inline scripts (about:srcdoc inherits
-    // Looker's strict-dynamic nonce CSP) and append the postMessage zoom/fit bridge.
-    const nonce = getDocumentNonce();
     const nonceAttr = nonce ? ` nonce="${escapeAttr(nonce)}"` : "";
     html = html.replace(
-      /<script([^>]*)>([\s\S]*?)<\/script>\s*(?=<\/body>)/i,
-      (_m, attrs: string, body: string) =>
-        `<script${nonceAttr}${attrs}>${body}</script>\n<script${nonceAttr}>${iframeBridgeJs}</script>\n`,
+      "</body>",
+      `<script${nonceAttr}>${iframeBridgeJs}</script>\n</body>`,
     );
     return html;
   } finally {
     pyodide.globals.delete("_api_payload_json");
     pyodide.globals.delete("_project_name");
+    pyodide.globals.delete("_base_url");
+    pyodide.globals.delete("_nonce");
     await pyodide.runPythonAsync("globals().pop('_links_result', None)");
   }
 }
