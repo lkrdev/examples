@@ -101,7 +101,7 @@ Supported env defaults: `GCP_PROJECT_ID`, optional `GCP_PROJECT_NUMBER` (skips t
 
 ### CI/CD Workflow (Merge to `main`)
 
-Copy [`lookml-grouping-links/.github/workflows/sync-lookml-kc.yml`](./.github/workflows/sync-lookml-kc.yml) into `<your-lookml-repo>/.github/workflows/` and copy `sync_kc.py` into that repo (or adjust `SYNC_SCRIPT`). It uses keyless GCP Workload Identity Federation (`google-github-actions/auth@v2`), runs `uvx --from "lkr-dev-cli>=0.0.73" lkr parse lookml-to-links`, and syncs on push to `main` whenever `**.lkml` or `manifest.lkml` changes.
+Copy [`lookml-grouping-links/.github/workflows/sync-lookml-kc.yml`](./.github/workflows/sync-lookml-kc.yml) into `<your-lookml-repo>/.github/workflows/` and copy `sync_kc.py` into that repo (or adjust `SYNC_SCRIPT`). It uses keyless GCP Workload Identity Federation (`google-github-actions/auth@v2`), runs `uvx --from "lkr-dev-cli[parse]>=0.0.73" lkr parse lookml-to-links`, and syncs on push to `main` whenever `**.lkml` or `manifest.lkml` changes.
 
 Required GitHub config:
 - **Secrets:** `GCP_PROJECT_ID`, `GCP_WORKLOAD_IDENTITY_PROVIDER`
