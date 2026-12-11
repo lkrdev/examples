@@ -28,7 +28,7 @@ Copy [`.env.example`](./.env.example) to `.env` and pass it to `uv run --env-fil
 | Variable | `sync_kc.py` | `adk_agent/` | Extension build | Default / Notes |
 | --- | --- | --- | --- | --- |
 | `GCP_PROJECT_ID` | **Required** (or `--project`) | **Required** | — | Knowledge Catalog GCP project ID |
-| `DATAPLEX_LOCATION` | Optional | Optional | — | `sync_kc.py`: `us-central1` · `adk_agent/`: `global` — set explicitly so both match |
+| `DATAPLEX_LOCATION` | Optional | Optional | — | `us-central1` |
 | `GOOGLE_OAUTH_ACCESS_TOKEN` | Optional | Optional | — | Falls back to `gcloud auth print-access-token` |
 | `GCP_PROJECT_NUMBER` | Optional | — | — | Skips lookup from EntryGroup `_entry` resource for `@dataplex` term links |
 | `KC_GLOSSARY_ID` | Optional | — | — | `lookml-groupings` |
@@ -39,10 +39,11 @@ Copy [`.env.example`](./.env.example) to `.env` and pass it to `uv run --env-fil
 | `LOOKERSDK_CLIENT_SECRET` | — | **Required** | — | Used by `lkr schema` in `adk_agent/` (API key auth; omit if using `lkr` OAuth2) |
 | `GOOGLE_API_KEY` | — | **Required** | — | Gemini API key for ADK |
 | `LOOKER_MCP_URL` | — | **Required*** | — | `https://<instance>/mcp` (*derived from `LOOKERSDK_BASE_URL` if unset) |
-| `LOOKER_MCP_TOKEN` | — | **Required** | — | OAuth 2.1 bearer token for Looker-managed MCP |
+| `LOOKER_MCP_TOKEN` | — | Optional | — | Static OAuth 2.1 bearer token (used only if API3 creds are unset; otherwise auto-minted via `/api/4.0/login`) |
 | `ADK_MODEL` | — | Optional | — | `gemini-flash-latest` |
-| `LOOKER_SKILLS_DIR` | — | Optional | — | Path to `lkrdev/cli/skills/` (injects `lookml-grouping-linking`, `looker-filters`, `looker-expressions`, `lkr-code-mode`) |
-| `LKR_DEV` | — | Optional | — | Set `1`/`true`/`yes` to pass `--dev` to `lkr` |
+| `ADK_THINKING_BUDGET` | — | Optional | — | `0` (set `-1` for dynamic thinking) |
+| `LOOKER_SKILLS_DIR` | — | Optional | — | Path to `lkrdev/cli/skills/` (injects `lookml-grouping-linking/SKILL.md`) |
+| `LKR_DEV` | — | Optional | — | Set `1`/`true`/`yes` to pass `--dev` to `lkr` and align Looker MCP session to the `dev` workspace |
 | `SCHEMA_CACHE_DIR` | — | Optional | — | `~/.cache/lookml-links-adk` |
 | `SCHEMA_CACHE_TTL_SECONDS` | — | Optional | — | `3600` |
 | `ADK_REFRESH_SCHEMAS` | — | Optional | — | Set `1` to bypass cached explore schemas |
@@ -121,7 +122,39 @@ Runs `lkr.parse.links.build_lookml_links` + `render_links_html` directly inside 
 5. Uses `swr` with `revalidateOnFocus: true`, `keepPreviousData: true`, and `focusThrottleInterval: 1000` so tabbing back from the LookML IDE refreshes with a thin top progress bar while keeping the previous map visible (and only swaps `srcDoc` when the HTML actually changes).
 6. Injects `<base href="<hostUrl>/" target="_blank">` into the generated HTML so relative `/explore/...`, `/projects/...`, and `/extensions/...` links open directly on your Looker instance.
 
-### Build & Install
+### Install from CDN (`manifest.lkml`)
+
+Drop [`extension/manifest.lkml`](./extension/manifest.lkml) into your Looker project to load the pre-built bundle directly from `cdn.lkr.dev` (published automatically on push to `main` via [`.github/workflows/deploy-lookml-grouping-links.yml`](../.github/workflows/deploy-lookml-grouping-links.yml)):
+
+```lookml
+project_name: "lookml-grouping-links"
+
+application: lookml-grouping-links {
+  label: "LookML Grouping Links"
+  url: "https://cdn.lkr.dev/examples/lookml-grouping-links/latest/bundle.js"
+  # For self-hosted upload:
+  # file: "dist/bundle.js"
+  # For local dev with `npm run dev`:
+  # url: "https://localhost:8080/bundle.js"
+  mount_points: {
+    standalone: yes
+  }
+  entitlements: {
+    local_storage: yes
+    new_window: yes
+    use_iframes: yes
+    core_api_methods: [
+      "all_projects",
+      "all_project_files",
+      "all_lookml_models",
+      "lookml_model_explore"
+    ]
+    external_api_urls: ["https://cdn.lkr.dev"]
+  }
+}
+```
+
+### Build Locally (Self-Hosted / Dev)
 
 ```bash
 cd lookml-grouping-links/extension
@@ -130,7 +163,7 @@ npm run typecheck
 npm run build
 ```
 
-Upload `manifest.lkml` and `dist/bundle.js` into a Looker project (or uncomment `url: "https://localhost:8080/bundle.js"` in `manifest.lkml` and run `npm run dev` for local HTTPS dev).
+To self-host, uncomment `file: "dist/bundle.js"` in `manifest.lkml` and upload `dist/bundle.js` into your Looker project (or uncomment `url: "https://localhost:8080/bundle.js"` and run `npm run dev` for local HTTPS dev).
 
 Optional build-time overrides:
 - `LKR_VERSION=0.0.72` (default)
@@ -157,7 +190,7 @@ uv run --script lookml-grouping-links/traverse_links.py \
 
 ## Part 4: ADK Agent (`adk_agent/`)
 
-Minimal `uv`-runnable Google ADK agent pairing Knowledge Catalog `:searchEntries` + `GET :lookupEntryLinks`, cached per-explore `lkr schema` generation/validation (with embedded filter and expression rules, plus optional `LOOKER_SKILLS_DIR` loading `lookml-grouping-linking`, `looker-filters`, `looker-expressions`, and `lkr-code-mode`), and Looker-managed MCP (`https://<instance>/mcp` with OAuth 2.1 bearer token):
+Minimal `uv`-runnable Google ADK agent pairing Knowledge Catalog `:searchEntries` (auto-expanding the top 2 hits' links in parallel) + `GET :lookupEntryLinks`, cached per-explore `lkr schema` generation/in-process validation (with embedded filter and expression rules, plus optional `LOOKER_SKILLS_DIR` loading `lookml-grouping-linking/SKILL.md`), and Looker-managed MCP (`https://<instance>/mcp`, restricted to `query` + `get_field_value_suggestions`, auto-minting bearer tokens via `/api/4.0/login`):
 
 ```bash
 # Start the ADK Web UI (pass the parent directory containing `adk_agent/`)
@@ -207,7 +240,7 @@ presenterm -x --image-protocol sixel lookml-grouping-links/slides/talk.md
 - Yes — both `uv run` and `uvx` support `--env-file .env` natively (no `.env` package needed). `sync_kc.py` reads `GCP_PROJECT_ID`, optional `GCP_PROJECT_NUMBER` (otherwise auto-resolved from the EntryGroup's `_entry` resource for `@dataplex` term refs), `DATAPLEX_LOCATION`, `KC_GLOSSARY_ID`, `KC_ENTRY_GROUP_ID`, `KC_GROUPING_ENTRY_TYPE`, and `LOOKERSDK_BASE_URL`.
 
 **Which `lkrdev/cli` skills does `adk_agent/` load?**
-- Setting `LOOKER_SKILLS_DIR` to a checkout of `lkrdev/cli/skills/` injects `lookml-grouping-linking/SKILL.md`, `looker-filters/SKILL.md`, `looker-expressions/SKILL.md`, and `lkr-code-mode/SKILL.md` into the agent instructions.
+- Setting `LOOKER_SKILLS_DIR` to a checkout of `lkrdev/cli/skills/` injects `lookml-grouping-linking/SKILL.md` into the agent instructions.
 
 **What if `dataplex.googleapis.com` returns `HTTP 401 ACCESS_TOKEN_TYPE_UNSUPPORTED`?**
 - Domain admin policy may block certain corporate accounts from calling Dataplex REST directly; authenticate with a domain account permitted for that project (e.g. your sandbox/Argolis admin account).

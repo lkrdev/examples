@@ -2,7 +2,9 @@ project_name: "lookml-grouping-links"
 
 application: lookml-grouping-links {
   label: "LookML Grouping Links"
-  file: "dist/bundle.js"
+  url: "https://cdn.lkr.dev/examples/lookml-grouping-links/latest/bundle.js"
+  # For self-hosted upload:
+  # file: "dist/bundle.js"
   # For local dev with `npm run dev`:
   # url: "https://localhost:8080/bundle.js"
   mount_points: {
