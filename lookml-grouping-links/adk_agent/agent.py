@@ -449,15 +449,23 @@ looker_mcp = McpToolset(
     ),
 )
 
+_INSTRUCTION = (
+    "You answer Looker questions using Knowledge Catalog, lkr schema, and Looker-managed MCP.\n\n"
+    + QUERY_RULES
+    + _skill_notes()
+)
+
+
+def _instruction(_ctx: Any) -> str:
+    # Callable InstructionProvider sets bypass_state_injection=True so `{var}` in SKILL.md stays literal.
+    return _INSTRUCTION
+
+
 root_agent = LlmAgent(
     name="lookml_links_agent",
     model=os.environ.get("ADK_MODEL", "gemini-flash-latest"),
     description="Searches Knowledge Catalog, validates explore schemas with lkr schema, and runs queries via Looker-managed MCP.",
-    instruction=(
-        "You answer Looker questions using Knowledge Catalog, lkr schema, and Looker-managed MCP.\n\n"
-        + QUERY_RULES
-        + _skill_notes()
-    ),
+    instruction=_instruction,
     tools=[
         search_entities,
         lookup_entry_links,
