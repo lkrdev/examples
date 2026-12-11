@@ -28,6 +28,7 @@ Environment variables (pass via `uv run --env-file .env`):
   LKR_DEV                     Set to 1 to pass `--dev` to `lkr` and use Looker dev workspace
   LOOKER_SKILLS_DIR           Optional path to lkrdev-cli `skills/` dir
   ADK_MODEL                   Gemini model override (default: "gemini-flash-latest")
+  ADK_THINKING_BUDGET         Thinking token budget (default: "0"; set "-1" for dynamic)
   SCHEMA_CACHE_DIR            On-disk schema cache dir (default: ~/.cache/lookml-links-adk)
   SCHEMA_CACHE_TTL_SECONDS    Cache TTL in seconds (default: 3600)
   ADK_REFRESH_SCHEMAS         Set to 1 to bypass cached schemas
@@ -60,10 +61,12 @@ from urllib.parse import quote, urlsplit, urlunsplit
 import jsonschema
 import requests
 from google.adk.agents import LlmAgent
+from google.adk.planners import BuiltInPlanner
 from google.adk.tools.mcp_tool import McpToolset
 from google.adk.tools.mcp_tool.mcp_session_manager import (
     StreamableHTTPConnectionParams,
 )
+from google.genai import types
 
 API_BASE = "https://dataplex.googleapis.com/v1"
 CACHE_DIR = Path(
@@ -693,11 +696,20 @@ def _instruction(_ctx: Any) -> str:
     return f"Today's date is {date.today().isoformat()}.\n\n{_INSTRUCTION}"
 
 
+# ponytail: default thinking_budget=0 cut core6 latency -30% with 8/8 pass; set ADK_THINKING_BUDGET=-1 for dynamic.
+_tb = os.environ.get("ADK_THINKING_BUDGET", "0").strip()
+_planner = (
+    BuiltInPlanner(thinking_config=types.ThinkingConfig(thinking_budget=int(_tb)))
+    if _tb
+    else None
+)
+
 root_agent = LlmAgent(
     name="lookml_links_agent",
     model=os.environ.get("ADK_MODEL", "gemini-flash-latest"),
     description="Searches Knowledge Catalog, resolves linked LookML metadata, validates queries with lkr schema, and runs Looker-managed MCP queries.",
     instruction=_instruction,
+    planner=_planner,
     tools=[
         search_entities,
         lookup_entry_links,
