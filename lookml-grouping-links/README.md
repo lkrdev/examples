@@ -127,6 +127,7 @@ Runs `lkr.parse.links.build_lookml_links` + `render_links_html` directly inside 
 4. Calls `all_lookml_models`, keeps matching models with at least one non-hidden explore, and fetches each non-hidden explore with `lookml_model_explore` (`Promise.allSettled`, so a broken explore mid-edit shows a warning pill instead of blanking the map).
 5. Uses `swr` with `revalidateOnFocus: true`, `keepPreviousData: true`, and `focusThrottleInterval: 1000` so tabbing back from the LookML IDE refreshes with a thin top progress bar while keeping the previous map visible (and only swaps `srcDoc` when the HTML actually changes).
 6. Injects `<base href="<hostUrl>/" target="_blank">` into the generated HTML so relative `/explore/...`, `/projects/...`, and `/extensions/...` links open directly on your Looker instance.
+7. Includes a header **Tag prefix** selector (`All`, `grouping:`, `concept:`, `glossary:`) synced with the `?prefix=` URL query parameter (also accepts custom comma-separated prefixes like `?prefix=concept:,domain:`); changing it re-renders locally in Pyodide without re-fetching Looker's API.
 
 ### Install from CDN (`manifest.lkml`)
 

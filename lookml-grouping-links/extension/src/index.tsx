@@ -10,6 +10,13 @@ import { renderLookmlLinksHtml } from "./pyodide";
 import { PROGRESS_CSS, styles } from "./styles";
 
 const PROJECT_STORAGE_KEY = "lookml_grouping_links_project";
+const PREFIX_STORAGE_KEY = "lookml_grouping_links_prefix";
+const PREFIX_OPTIONS = [
+  { value: "", label: "All (grouping, concept, glossary)" },
+  { value: "grouping:", label: "grouping:" },
+  { value: "concept:", label: "concept:" },
+  { value: "glossary:", label: "glossary:" },
+];
 
 interface ProjectItem {
   id?: string | null;
@@ -17,7 +24,8 @@ interface ProjectItem {
 }
 
 interface LinksFetchResult {
-  html: string;
+  projectId: string;
+  payloadJson: string;
   exploreCount: number;
   failedExplores: string[];
   updatedAt: string;
@@ -34,17 +42,18 @@ type SdkClient = ReturnType<typeof LookerExtensionSDK.createClient>;
 
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-function readStoredProject(): string {
+function readStored(key: string): string {
   try {
-    return window.localStorage.getItem(PROJECT_STORAGE_KEY) || "";
+    return window.localStorage.getItem(key) || "";
   } catch {
     return "";
   }
 }
 
-function saveStoredProject(projectId: string): void {
+function saveStored(key: string, value: string): void {
   try {
-    window.localStorage.setItem(PROJECT_STORAGE_KEY, projectId);
+    if (value) window.localStorage.setItem(key, value);
+    else window.localStorage.removeItem(key);
   } catch {
     // Ignore storage errors inside restricted iframes.
   }
@@ -65,10 +74,31 @@ function projectFromRoute(route?: string | null): string {
   return seg ? decodeURIComponent(seg.split("/")[0]) : "";
 }
 
+function prefixFromRoute(route?: string | null): string | null {
+  if (!route) return null;
+  const [, queryPart = ""] = route.split("?", 2);
+  const params = new URLSearchParams(queryPart);
+  if (!params.has("prefix")) return null;
+  return (params.get("prefix") || "").trim();
+}
+
+function parseTagPrefixes(raw: string): string[] | undefined {
+  const items = raw
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((s) => (s.endsWith(":") ? s : `${s}:`));
+  return items.length ? items : undefined;
+}
+
+function buildRoute(projectId: string, prefix: string): string {
+  const base = `/${encodeURIComponent(projectId)}`;
+  return prefix ? `${base}?prefix=${encodeURIComponent(prefix)}` : base;
+}
+
 async function fetchProjectLinks(
   sdk: SdkClient,
   projectId: string,
-  hostOrigin: string,
   setLoadingStage: (stage: string) => void,
   setPendingExplores: React.Dispatch<React.SetStateAction<PendingExplore[]>>,
 ): Promise<LinksFetchResult> {
@@ -160,16 +190,9 @@ async function fetchProjectLinks(
       lookml_model_explores: lookmlModelExplores,
     };
 
-    step = "renderLookmlLinksHtml";
-    setLoadingStage("Preparing grouping map…");
-    const html = await renderLookmlLinksHtml(
-      JSON.stringify(payload),
-      projectId,
-      hostOrigin,
-      setLoadingStage,
-    );
     return {
-      html,
+      projectId,
+      payloadJson: JSON.stringify(payload),
       exploreCount: Object.keys(lookmlModelExplores).length,
       failedExplores,
       updatedAt: new Date().toLocaleTimeString(),
@@ -185,7 +208,10 @@ async function fetchProjectLinks(
 const App: React.FC = () => {
   const [hostApi, setHostApi] = useState<ExtensionHostApi | undefined>();
   const [hostError, setHostError] = useState("");
-  const [selectedProject, setSelectedProject] = useState(readStoredProject);
+  const [selectedProject, setSelectedProject] = useState(() => readStored(PROJECT_STORAGE_KEY));
+  const [tagPrefix, setTagPrefix] = useState(() => readStored(PREFIX_STORAGE_KEY));
+  const [activeHtml, setActiveHtml] = useState("");
+  const [renderError, setRenderError] = useState("");
   const [loadingStage, setLoadingStage] = useState("");
   const [pendingExplores, setPendingExplores] = useState<PendingExplore[]>([]);
   const lastHtmlRef = useRef("");
@@ -194,10 +220,16 @@ const App: React.FC = () => {
 
   const applyRoute = (route?: string | null) => {
     const fromRoute = projectFromRoute(route);
-    if (!fromRoute) return;
-    routeHadProjectRef.current = true;
-    setSelectedProject(fromRoute);
-    saveStoredProject(fromRoute);
+    if (fromRoute) {
+      routeHadProjectRef.current = true;
+      setSelectedProject(fromRoute);
+      saveStored(PROJECT_STORAGE_KEY, fromRoute);
+    }
+    const nextPrefix = prefixFromRoute(route);
+    if (nextPrefix !== null) {
+      setTagPrefix(nextPrefix);
+      saveStored(PREFIX_STORAGE_KEY, nextPrefix);
+    }
   };
 
   useEffect(() => {
@@ -247,11 +279,11 @@ const App: React.FC = () => {
       const firstId = projects[0].id || "";
       setSelectedProject(firstId);
       if (hostApi && !routeHadProjectRef.current && firstId) {
-        hostApi.clientRouteChanged(`/${encodeURIComponent(firstId)}`);
+        hostApi.clientRouteChanged(buildRoute(firstId, tagPrefix));
       }
-      saveStoredProject(firstId);
+      saveStored(PROJECT_STORAGE_KEY, firstId);
     }
-  }, [projects, selectedProject, hostApi]);
+  }, [projects, selectedProject, tagPrefix, hostApi]);
 
   const { data, error, isValidating, mutate } = useSWR<LinksFetchResult>(
     core40SDK && selectedProject ? ["lookml-links", selectedProject] : null,
@@ -259,7 +291,6 @@ const App: React.FC = () => {
       fetchProjectLinks(
         core40SDK!,
         projectId,
-        hostOrigin,
         setLoadingStage,
         setPendingExplores,
       ),
@@ -270,19 +301,50 @@ const App: React.FC = () => {
     },
   );
 
+  const activePrefixes = useMemo(() => parseTagPrefixes(tagPrefix), [tagPrefix]);
+
+  // Re-render Pyodide when either API data or tag prefix changes (no extra Looker API fetch on prefix switch).
+  useEffect(() => {
+    if (!data?.payloadJson || !selectedProject || data.projectId !== selectedProject) {
+      return;
+    }
+    let cancelled = false;
+    setRenderError("");
+    setLoadingStage("Preparing grouping map…");
+    renderLookmlLinksHtml(
+      data.payloadJson,
+      selectedProject,
+      hostOrigin,
+      (stage) => !cancelled && setLoadingStage(stage),
+      activePrefixes,
+    )
+      .then((html) => {
+        if (cancelled) return;
+        if (html !== lastHtmlRef.current) {
+          lastHtmlRef.current = html;
+          setActiveHtml(html);
+        }
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          console.error("[lookml-grouping-links] Render error:", err);
+          setRenderError(errMsg(err));
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingStage("");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [data?.payloadJson, data?.projectId, selectedProject, hostOrigin, activePrefixes]);
+
   useEffect(() => {
     if (error) console.error("[lookml-grouping-links]", error);
     if (projectsError) {
       console.error("[lookml-grouping-links] Projects load error:", projectsError);
     }
   }, [error, projectsError]);
-
-  // Only swap srcDoc when rendered HTML actually changes so focus refreshes never flicker.
-  const activeHtml = useMemo(() => {
-    if (!data?.html) return lastHtmlRef.current;
-    if (data.html !== lastHtmlRef.current) lastHtmlRef.current = data.html;
-    return lastHtmlRef.current;
-  }, [data?.html]);
 
   useEffect(() => {
     const hostBase = hostOrigin.replace(/\/+$/, "");
@@ -315,9 +377,21 @@ const App: React.FC = () => {
   const handleProjectChange = (nextProject: string) => {
     routeHadProjectRef.current = true;
     setSelectedProject(nextProject);
-    hostApi?.clientRouteChanged(`/${encodeURIComponent(nextProject)}`);
-    saveStoredProject(nextProject);
+    hostApi?.clientRouteChanged(buildRoute(nextProject, tagPrefix));
+    saveStored(PROJECT_STORAGE_KEY, nextProject);
   };
+
+  const handlePrefixChange = (nextPrefix: string) => {
+    setTagPrefix(nextPrefix);
+    if (selectedProject) {
+      hostApi?.clientRouteChanged(buildRoute(selectedProject, nextPrefix));
+    }
+    saveStored(PREFIX_STORAGE_KEY, nextPrefix);
+  };
+
+  const prefixOptions = PREFIX_OPTIONS.some((o) => o.value === tagPrefix)
+    ? PREFIX_OPTIONS
+    : [...PREFIX_OPTIONS, { value: tagPrefix, label: tagPrefix }];
 
   return (
     <div style={styles.shell}>
@@ -325,7 +399,11 @@ const App: React.FC = () => {
 
       <header style={styles.header}>
         <div style={styles.row}>
-          <span style={styles.title}>LookML Grouping Links</span>
+          <span style={styles.title}>
+            {activePrefixes?.length === 1 && activePrefixes[0] === "concept:"
+              ? "LookML Concept Links"
+              : "LookML Grouping Links"}
+          </span>
           <label style={styles.label}>
             Project
             <select
@@ -337,6 +415,20 @@ const App: React.FC = () => {
               {(projects || []).map((p) => (
                 <option key={p.id!} value={p.id!}>
                   {p.name || p.id}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label style={styles.label}>
+            Tag prefix
+            <select
+              value={tagPrefix}
+              onChange={(e) => handlePrefixChange(e.target.value)}
+              style={styles.select}
+            >
+              {prefixOptions.map((o) => (
+                <option key={o.value || "all"} value={o.value}>
+                  {o.label}
                 </option>
               ))}
             </select>
@@ -385,6 +477,9 @@ const App: React.FC = () => {
         <div style={styles.error}>
           Refresh failed (showing previous map if available): {errMsg(error)}
         </div>
+      )}
+      {renderError && (
+        <div style={styles.error}>Render failed: {renderError}</div>
       )}
 
       {activeHtml ? (
