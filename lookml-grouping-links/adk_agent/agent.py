@@ -644,9 +644,9 @@ def lkr_schema_validate(model: str, explore: str, query_json: str) -> dict[str, 
 
 
 def _skill_notes() -> str:
-    skills_dir = os.environ.get("LOOKER_SKILLS_DIR", "").strip()
-    if not skills_dir:
-        return ""
+    skills_dir = os.environ.get("LOOKER_SKILLS_DIR", "").strip() or str(
+        Path(__file__).resolve().parent.parent / ".agents" / "skills"
+    )
     chunks = []
     for rel in SKILL_FILES:
         p = Path(skills_dir) / rel

@@ -42,7 +42,7 @@ Copy [`.env.example`](./.env.example) to `.env` and pass it to `uv run --env-fil
 | `LOOKER_MCP_TOKEN` | — | Optional | — | Static OAuth 2.1 bearer token (used only if API3 creds are unset; otherwise auto-minted via `/api/4.0/login`) |
 | `ADK_MODEL` | — | Optional | — | `gemini-flash-latest` |
 | `ADK_THINKING_BUDGET` | — | Optional | — | `0` (set `-1` for dynamic thinking) |
-| `LOOKER_SKILLS_DIR` | — | Optional | — | Path to `lkrdev/cli/skills/` (injects `lookml-grouping-linking/SKILL.md`) |
+| `LOOKER_SKILLS_DIR` | — | Optional | — | Override skills dir (defaults to bundled `.agents/skills/`, containing `lookml-grouping-linking/SKILL.md`) |
 | `LKR_DEV` | — | Optional | — | Set `1`/`true`/`yes` to pass `--dev` to `lkr` and align Looker MCP session to the `dev` workspace |
 | `SCHEMA_CACHE_DIR` | — | Optional | — | `~/.cache/lookml-links-adk` |
 | `SCHEMA_CACHE_TTL_SECONDS` | — | Optional | — | `3600` |
@@ -261,7 +261,7 @@ presenterm -x --image-protocol sixel lookml-grouping-links/slides/talk.md
 - Yes — both `uv run` and `uvx` support `--env-file .env` natively (no `.env` package needed). `sync_kc.py` reads `GCP_PROJECT_ID`, optional `GCP_PROJECT_NUMBER` (otherwise auto-resolved from the EntryGroup's `_entry` resource for `@dataplex` term refs), `DATAPLEX_LOCATION`, `KC_GLOSSARY_ID`, `KC_ENTRY_GROUP_ID`, `KC_GROUPING_ENTRY_TYPE`, and `LOOKERSDK_BASE_URL`.
 
 **Which `lkrdev/cli` skills does `adk_agent/` load?**
-- Setting `LOOKER_SKILLS_DIR` to a checkout of `lkrdev/cli/skills/` injects `lookml-grouping-linking/SKILL.md` into the agent instructions.
+- Bundled in `.agents/skills/` via `npx skills add lkrdev/cli --skill lookml-grouping-linking --copy -y` (`LOOKER_SKILLS_DIR` overrides the directory if set).
 
 **What if `dataplex.googleapis.com` returns `HTTP 401 ACCESS_TOKEN_TYPE_UNSUPPORTED`?**
 - Domain admin policy may block certain corporate accounts from calling Dataplex REST directly; authenticate with a domain account permitted for that project (e.g. your sandbox/Argolis admin account).
