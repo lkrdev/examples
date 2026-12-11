@@ -816,6 +816,30 @@ class DataplexClient:
         return explores_map, views_map
 
 
+def _planned_backlinks(
+    plan: dict[str, Any],
+    explores_map: dict[str, str],
+    views_map: dict[str, str],
+) -> list[tuple[str, tuple[str, str]]]:
+    """Compute unique `(link_id, (a, b))` back-links to existing Looker-synced entries."""
+    items: list[tuple[str, tuple[str, str]]] = []
+    seen: set[tuple[str, str]] = set()
+    for src_entry, exp_id, view_name in plan["explore_links_needed"]:
+        exp_key = exp_id.lower()
+        targets: list[str] = []
+        if t_exp := explores_map.get(exp_key) or explores_map.get(exp_key.split("::", 1)[-1]):
+            targets.append(t_exp)
+        if view_name and (t_view := views_map.get(view_name.lower())):
+            targets.append(t_view)
+        for tgt in targets:
+            pair = tuple(sorted((src_entry, tgt)))
+            if pair in seen:
+                continue
+            seen.add(pair)
+            items.append((_slug(f"back:{pair[0]}:{pair[1]}", "rel"), pair))
+    return items
+
+
 def _apply_plan(
     client: DataplexClient,
     plan: Mapping[str, Any],
@@ -923,34 +947,21 @@ def _apply_plan(
     # Back-links to existing Looker-synced Explore and View entries discovered via searchEntries.
     explores_map, views_map = client.discover_looker_entries(project, location)
     backlinks = 0
-    seen_bl: set[tuple[str, str]] = set()
-    for src_entry, exp_id, view_name in plan["explore_links_needed"]:
-        exp_key = exp_id.lower()
-        targets: list[str] = []
-        if t_exp := explores_map.get(exp_key) or explores_map.get(exp_key.split("::", 1)[-1]):
-            targets.append(t_exp)
-        if view_name and (t_view := views_map.get(view_name.lower())):
-            targets.append(t_view)
-        for tgt in targets:
-            pair = tuple(sorted((src_entry, tgt)))
-            if pair in seen_bl:
-                continue
-            seen_bl.add(pair)
-            link_id = _slug(f"back:{pair[0]}:{pair[1]}", "rel")
-            planned_link_ids.add(link_id)
-            ok = client.create_entry_link(
-                eg_name,
-                link_id,
-                {
-                    "entryLinkType": REL_LINK_TYPE,
-                    "entryReferences": [
-                        {"name": pair[0], "type": "UNSPECIFIED"},
-                        {"name": pair[1], "type": "UNSPECIFIED"},
-                    ],
-                },
-            )
-            if ok:
-                backlinks += 1
+    for link_id, pair in _planned_backlinks(plan, explores_map, views_map):
+        planned_link_ids.add(link_id)
+        ok = client.create_entry_link(
+            eg_name,
+            link_id,
+            {
+                "entryLinkType": REL_LINK_TYPE,
+                "entryReferences": [
+                    {"name": pair[0], "type": "UNSPECIFIED"},
+                    {"name": pair[1], "type": "UNSPECIFIED"},
+                ],
+            },
+        )
+        if ok:
+            backlinks += 1
 
     pruned_links = pruned_entries = 0
     if prune:
@@ -1086,6 +1097,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             planned_link_ids = {
                 link["id"] for link in (*plan["definition_links"], *plan["related_links"])
             }
+            explores_map, views_map = client.discover_looker_entries(args.project, args.location)
+            planned_link_ids.update(
+                link_id for link_id, _ in _planned_backlinks(plan, explores_map, views_map)
+            )
             stale_links, stale_entries = client.find_stale(
                 plan["entry_group_name"],
                 dataplex_eg,

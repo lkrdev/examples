@@ -199,7 +199,7 @@ def _clean_stderr(stderr: str) -> str:
     return "\n".join(lines[-5:])[:1000]
 
 
-def _run_lkr(args: list[str], *, max_chars: int = 24000) -> dict[str, Any]:
+def _run_lkr(args: list[str]) -> dict[str, Any]:
     cmd = ["lkr", *(["--dev"] if _is_dev() else []), *args]
     try:
         res = subprocess.run(
@@ -209,14 +209,8 @@ def _run_lkr(args: list[str], *, max_chars: int = 24000) -> dict[str, Any]:
         return {"error": f"Failed to run {' '.join(cmd)}: {exc}"}
     stdout = res.stdout.strip()
     if res.returncode != 0:
-        # `lkr schema validate` writes failure JSON to stdout while INFO logs go to stderr.
-        if stdout:
-            try:
-                return {"error": json.loads(stdout)}
-            except json.JSONDecodeError:
-                return {"error": stdout[:2000]}
-        return {"error": _clean_stderr(res.stderr) or f"exit {res.returncode}"}
-    return {"output": stdout[:max_chars] if max_chars else stdout}
+        return {"error": stdout[:2000] or _clean_stderr(res.stderr) or f"exit {res.returncode}"}
+    return {"output": stdout}
 
 
 def _kc_request(
@@ -579,7 +573,7 @@ def _get_or_generate_schema(
 ) -> dict[str, Any]:
     if cached := _read_cached_schema(model, explore, kc_update_time):
         return {"cached": True, "schema": json.loads(cached["schema"])}
-    res = _run_lkr(["schema", "generate", "--model", model, "--explore", explore], max_chars=0)
+    res = _run_lkr(["schema", "generate", "--model", model, "--explore", explore])
     if "output" in res:
         try:
             parsed = json.loads(res["output"])
