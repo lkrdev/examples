@@ -24,7 +24,7 @@ env:
   KC_GLOSSARY_ID: ${{ vars.KC_GLOSSARY_ID || 'lookml-groupings' }}
   KC_ENTRY_GROUP_ID: ${{ vars.KC_ENTRY_GROUP_ID || 'lookml-groupings' }}
   LOOKER_BASE_URL: ${{ vars.LOOKER_BASE_URL }}
-  LKR_VERSION: "0.0.72"
+  LKR_VERSION: "0.0.73"
   SYNC_SCRIPT: sync_kc.py
 
 jobs:

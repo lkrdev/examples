@@ -12,13 +12,13 @@ on:
       lkr_version:
         description: "lkr-dev-cli wheel version to mirror alongside Pyodide"
         required: false
-        default: "0.0.72"
+        default: "0.0.73"
 
 env:
   BUCKET_NAME: ${{ secrets.CDN_BUCKET_NAME }}
   TYPE: examples
   APP_NAME: pyodide
-  LKR_VERSION: ${{ inputs.lkr_version || '0.0.72' }}
+  LKR_VERSION: ${{ inputs.lkr_version || '0.0.73' }}
 
 jobs:
   mirror-pyodide:
