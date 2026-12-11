@@ -5,6 +5,7 @@ node_modules/
 !.env.example
 
 .venv
+.adk/
 *.pyc
 
 tmp
