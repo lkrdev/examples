@@ -188,7 +188,6 @@ const App: React.FC = () => {
   const [selectedProject, setSelectedProject] = useState(readStoredProject);
   const [loadingStage, setLoadingStage] = useState("");
   const [pendingExplores, setPendingExplores] = useState<PendingExplore[]>([]);
-  const [zoom, setZoom] = useState(1);
   const lastHtmlRef = useRef("");
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const routeHadProjectRef = useRef(false);
@@ -289,31 +288,29 @@ const App: React.FC = () => {
     const hostBase = hostOrigin.replace(/\/+$/, "");
     const hostBaseOrigin = hostBase ? new URL(hostBase).origin : "";
     const onMessage = (e: MessageEvent) => {
-      if (e.source !== iframeRef.current?.contentWindow || !e.data) return;
-      if (e.data.type === "lkr-zoom-state" && typeof e.data.zoom === "number") {
-        setZoom(e.data.zoom);
-      } else if (e.data.type === "lkr-open-url" && typeof e.data.url === "string") {
-        try {
-          const parsed = new URL(e.data.url, hostBase ? `${hostBase}/` : undefined);
-          if (parsed.protocol === "http:" || parsed.protocol === "https:") {
-            const target =
-              hostBaseOrigin && parsed.origin === hostBaseOrigin
-                ? `${parsed.pathname}${parsed.search}${parsed.hash}`
-                : parsed.href;
-            hostApi?.openBrowserWindow(target, "_blank");
-          }
-        } catch {
-          // Ignore invalid or unsafe URLs.
+      if (
+        e.source !== iframeRef.current?.contentWindow ||
+        e.data?.type !== "lkr-open-url" ||
+        typeof e.data.url !== "string"
+      ) {
+        return;
+      }
+      try {
+        const parsed = new URL(e.data.url, hostBase ? `${hostBase}/` : undefined);
+        if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+          const target =
+            hostBaseOrigin && parsed.origin === hostBaseOrigin
+              ? `${parsed.pathname}${parsed.search}${parsed.hash}`
+              : parsed.href;
+          hostApi?.openBrowserWindow(target, "_blank");
         }
+      } catch {
+        // Ignore invalid or unsafe URLs.
       }
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
   }, [hostApi, hostOrigin]);
-
-  const postZoom = (action: "set" | "delta" | "fit", value?: number) => {
-    iframeRef.current?.contentWindow?.postMessage({ type: "lkr-zoom", action, value }, "*");
-  };
 
   const handleProjectChange = (nextProject: string) => {
     routeHadProjectRef.current = true;
@@ -391,42 +388,13 @@ const App: React.FC = () => {
       )}
 
       {activeHtml ? (
-        <div style={styles.canvasWrap}>
-          <iframe
-            ref={iframeRef}
-            title="LookML Grouping Map"
-            srcDoc={activeHtml}
-            sandbox="allow-scripts"
-            style={styles.iframe}
-          />
-          {/* ponytail: remove once zoom/pinch/fit-to-bounds controls move upstream into lkr/parse/links_html.py (--format html). */}
-          <div style={styles.zoomDock} role="group" aria-label="Canvas zoom controls">
-            <button type="button" onClick={() => postZoom("delta", -0.15)} title="Zoom out" style={styles.zoomBtn}>
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-                <line x1="5" y1="12" x2="19" y2="12" />
-              </svg>
-            </button>
-            <button type="button" onClick={() => postZoom("set", 1)} title="Reset to 100%" style={styles.zoomPct}>
-              {Math.round(zoom * 100)}%
-            </button>
-            <button type="button" onClick={() => postZoom("delta", 0.15)} title="Zoom in" style={styles.zoomBtn}>
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-                <line x1="12" y1="5" x2="12" y2="19" />
-                <line x1="5" y1="12" x2="19" y2="12" />
-              </svg>
-            </button>
-            <span style={styles.zoomSep} />
-            <button type="button" onClick={() => postZoom("fit")} title="Fit to bounds" style={styles.zoomBtn}>
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M4 9V5a1 1 0 0 1 1-1h4" />
-                <path d="M15 4h4a1 1 0 0 1 1 1v4" />
-                <path d="M20 15v4a1 1 0 0 1-1 1h-4" />
-                <path d="M9 20H5a1 1 0 0 1-1-1v-4" />
-                <rect x="8.5" y="8.5" width="7" height="7" rx="1" />
-              </svg>
-            </button>
-          </div>
-        </div>
+        <iframe
+          ref={iframeRef}
+          title="LookML Grouping Map"
+          srcDoc={activeHtml}
+          sandbox="allow-scripts"
+          style={styles.iframe}
+        />
       ) : (
         <div style={styles.empty}>
           {hostError ? (

@@ -21,6 +21,39 @@ Prefer OAuth2 instead of API keys? See [OAuth2 prerequisites](https://www.lkr.de
 
 ---
 
+## Environment Variables
+
+Copy [`.env.example`](./.env.example) to `.env` and pass it to `uv run --env-file lookml-grouping-links/.env ...` (or `uvx --env-file ...`).
+
+| Variable | `sync_kc.py` | `adk_agent/` | Extension build | Default / Notes |
+| --- | --- | --- | --- | --- |
+| `GCP_PROJECT_ID` | **Required** (or `--project`) | **Required** | — | Knowledge Catalog GCP project ID |
+| `DATAPLEX_LOCATION` | Optional | Optional | — | `sync_kc.py`: `us-central1` · `adk_agent/`: `global` — set explicitly so both match |
+| `GOOGLE_OAUTH_ACCESS_TOKEN` | Optional | Optional | — | Falls back to `gcloud auth print-access-token` |
+| `GCP_PROJECT_NUMBER` | Optional | — | — | Skips lookup from EntryGroup `_entry` resource for `@dataplex` term links |
+| `KC_GLOSSARY_ID` | Optional | — | — | `lookml-groupings` |
+| `KC_ENTRY_GROUP_ID` | Optional | — | — | `lookml-groupings` |
+| `KC_GROUPING_ENTRY_TYPE` | Optional | — | — | `lookml-grouping` (override e.g. `lookml-concept`; disable with `--no-grouping-entries`) |
+| `LOOKERSDK_BASE_URL` | Optional | Optional | — | Expands relative URLs in `sync_kc.py`; derives `/mcp` if `LOOKER_MCP_URL` is unset (strips `:19999`) |
+| `LOOKERSDK_CLIENT_ID` | — | **Required** | — | Used by `lkr schema` in `adk_agent/` (API key auth; omit if using `lkr` OAuth2) |
+| `LOOKERSDK_CLIENT_SECRET` | — | **Required** | — | Used by `lkr schema` in `adk_agent/` (API key auth; omit if using `lkr` OAuth2) |
+| `GOOGLE_API_KEY` | — | **Required** | — | Gemini API key for ADK |
+| `LOOKER_MCP_URL` | — | **Required*** | — | `https://<instance>/mcp` (*derived from `LOOKERSDK_BASE_URL` if unset) |
+| `LOOKER_MCP_TOKEN` | — | **Required** | — | OAuth 2.1 bearer token for Looker-managed MCP |
+| `ADK_MODEL` | — | Optional | — | `gemini-flash-latest` |
+| `LOOKER_SKILLS_DIR` | — | Optional | — | Path to `lkrdev/cli/skills/` (injects `lookml-grouping-linking`, `looker-filters`, `looker-expressions`, `lkr-code-mode`) |
+| `LKR_DEV` | — | Optional | — | Set `1`/`true`/`yes` to pass `--dev` to `lkr` |
+| `SCHEMA_CACHE_DIR` | — | Optional | — | `~/.cache/lookml-links-adk` |
+| `SCHEMA_CACHE_TTL_SECONDS` | — | Optional | — | `3600` |
+| `ADK_REFRESH_SCHEMAS` | — | Optional | — | Set `1` to bypass cached explore schemas |
+| `ADK_SKIP_WARMUP` | — | Optional | — | Set `1` to skip startup `system=LOOKER` cache warmup |
+| `LKR_VERSION` | — | — | Optional | `0.0.72` (build-time `DefinePlugin`) |
+| `PYODIDE_CDN_BASE` | — | — | Optional | `https://cdn.lkr.dev/examples/pyodide/<.pyodide-version>` |
+
+*(All `adk_agent/` and `sync_kc.py` variables can also come straight from your shell or `--env-file`. The browser extension itself uses no runtime GCP/Looker env vars.)*
+
+---
+
 ## Part 1: Knowledge Catalog Sync (`sync_kc.py`)
 
 ### Why First-Class Entries?
@@ -63,7 +96,7 @@ You can also pass `--links-json links.json` instead of `--path` to reuse output 
 uv run --env-file .env --script lookml-grouping-links/sync_kc.py --path ./path/to/lookml-project
 ```
 
-Supported env defaults: `GCP_PROJECT_ID`, optional `GCP_PROJECT_NUMBER` (skips the lookup for `@dataplex` term entry names), `DATAPLEX_LOCATION`, `KC_GLOSSARY_ID`, `KC_ENTRY_GROUP_ID`, `KC_GROUPING_ENTRY_TYPE` (default `lookml-grouping`), and `LOOKERSDK_BASE_URL`. Pass `--no-grouping-entries` to skip custom grouping entries and link fields/queries directly to Glossary terms only. If `LOOKERSDK_BASE_URL` includes `:19999`, `sync_kc.py` strips `:19999` so generated browser links work (pass `--looker-base-url` explicitly to override).
+Supported env defaults: `GCP_PROJECT_ID`, optional `GCP_PROJECT_NUMBER` (skips the lookup for `@dataplex` term entry names), `DATAPLEX_LOCATION`, `KC_GLOSSARY_ID`, `KC_ENTRY_GROUP_ID`, `KC_GROUPING_ENTRY_TYPE` (default `lookml-grouping`), and `LOOKERSDK_BASE_URL`. Pass `--no-grouping-entries` to skip custom grouping entries and link fields/queries directly to Glossary terms only. Pass `--prune` to delete stale managed entries and `EntryLinks` removed from LookML (never deletes Glossary terms; combine with `--dry-run` to preview stale items first). If `LOOKERSDK_BASE_URL` includes `:19999`, `sync_kc.py` strips `:19999` so generated browser links work (pass `--looker-base-url` explicitly to override).
 
 ### CI/CD Workflow (Merge to `main`)
 
@@ -178,3 +211,24 @@ presenterm -x --image-protocol sixel lookml-grouping-links/slides/talk.md
 
 **What if `dataplex.googleapis.com` returns `HTTP 401 ACCESS_TOKEN_TYPE_UNSUPPORTED`?**
 - Domain admin policy may block certain corporate accounts from calling Dataplex REST directly; authenticate with a domain account permitted for that project (e.g. your sandbox/Argolis admin account).
+
+**Why does the same measure appear twice inside one grouping?**
+
+![Shared view measure shown twice across two explores](./assets/shared-view-duplicate-label.jpg)
+
+When two explores share the same base view (for example `explore: returned_items { from: order_items; sql_always_where: ${returned_items.status} = 'Returned' ;; }`), the map renders one card per explore (`Order Items` and `Returned Items`). Because each explore can apply its own `sql_always_where`, those two cards can return different numbers even though they share a LookML label.
+
+**Fix:** extend the view for the filtered explore and re-label the measure (and tag it into the right grouping if needed):
+
+```lookml
+view: returned_order_items {
+  extends: [order_items]
+
+  measure: total_sale_price_90d {
+    label: "Returned Sale Price 90d"
+    description: "Sum of returned item sale prices from the last 90 days."
+  }
+}
+```
+
+Then point `explore: returned_items { from: returned_order_items ... }` at the extended view so the map and end-user UI clearly distinguish both metrics.

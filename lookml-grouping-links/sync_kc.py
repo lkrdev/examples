@@ -667,7 +667,7 @@ class DataplexClient:
         resp.raise_for_status()
         return True
 
-    def _list_glossary_items(self, url: str, key: str) -> list[dict[str, Any]]:
+    def _list_paginated(self, url: str, key: str) -> list[dict[str, Any]]:
         items: list[dict[str, Any]] = []
         page_token = ""
         for _ in range(50):
@@ -679,7 +679,7 @@ class DataplexClient:
                 return []
             if resp.status_code >= 400:
                 print(
-                    f"warning: glossary list failed (HTTP {resp.status_code}); creating terms directly",
+                    f"warning: list failed for {url} (HTTP {resp.status_code})",
                     file=sys.stderr,
                 )
                 return []
@@ -690,6 +690,43 @@ class DataplexClient:
                 break
         return items
 
+    def delete_resource(self, name: str) -> bool:
+        resp = self._request("DELETE", f"{API_BASE}/{name}")
+        if resp.status_code == 404:
+            return False
+        if resp.status_code >= 400:
+            raise RuntimeError(f"HTTP {resp.status_code} DELETE {name}: {resp.text[:300]}")
+        if resp.text:
+            self._wait_lro(resp.json())
+        return True
+
+    def find_stale(
+        self,
+        eg_name: str,
+        dataplex_eg: str,
+        planned_entry_ids: set[str],
+        planned_link_ids: set[str],
+        managed_entry_types: set[str],
+    ) -> tuple[list[str], list[str]]:
+        """Return (stale_link_names, stale_entry_names) managed by sync_kc.py."""
+        stale_links: list[str] = []
+        for el in self._list_paginated(f"{API_BASE}/{eg_name}/entryLinks", "entryLinks"):
+            name = el.get("name") or ""
+            if name and name.rsplit("/", 1)[-1] not in planned_link_ids:
+                stale_links.append(name)
+        for el in self._list_paginated(f"{API_BASE}/{dataplex_eg}/entryLinks", "entryLinks"):
+            name = el.get("name") or ""
+            lid = name.rsplit("/", 1)[-1]
+            if name and lid.startswith("rel-term-") and lid not in planned_link_ids:
+                stale_links.append(name)
+        stale_entries: list[str] = []
+        for entry in self._list_paginated(f"{API_BASE}/{eg_name}/entries", "entries"):
+            name = entry.get("name") or ""
+            etype = str(entry.get("entryType") or "").rsplit("/", 1)[-1]
+            if name and etype in managed_entry_types and name.rsplit("/", 1)[-1] not in planned_entry_ids:
+                stale_entries.append(name)
+        return sorted(stale_links), sorted(stale_entries)
+
     def discover_glossary(
         self, glossary_name: str
     ) -> tuple[dict[tuple[str, ...], str], dict[tuple[str, ...], str], dict[str, str]]:
@@ -698,8 +735,8 @@ class DataplexClient:
         def _tail(name: str) -> str:
             return re.sub(r"^projects/[^/]+/", "", name)
 
-        cats = self._list_glossary_items(f"{API_BASE}/{glossary_name}/categories", "categories")
-        terms = self._list_glossary_items(f"{API_BASE}/{glossary_name}/terms", "terms")
+        cats = self._list_paginated(f"{API_BASE}/{glossary_name}/categories", "categories")
+        terms = self._list_paginated(f"{API_BASE}/{glossary_name}/terms", "terms")
         cat_by_tail = {_tail(c["name"]): c for c in cats if c.get("name")}
         glossary_tail = _tail(glossary_name)
 
@@ -779,6 +816,30 @@ class DataplexClient:
         return explores_map, views_map
 
 
+def _planned_backlinks(
+    plan: dict[str, Any],
+    explores_map: dict[str, str],
+    views_map: dict[str, str],
+) -> list[tuple[str, tuple[str, str]]]:
+    """Compute unique `(link_id, (a, b))` back-links to existing Looker-synced entries."""
+    items: list[tuple[str, tuple[str, str]]] = []
+    seen: set[tuple[str, str]] = set()
+    for src_entry, exp_id, view_name in plan["explore_links_needed"]:
+        exp_key = exp_id.lower()
+        targets: list[str] = []
+        if t_exp := explores_map.get(exp_key) or explores_map.get(exp_key.split("::", 1)[-1]):
+            targets.append(t_exp)
+        if view_name and (t_view := views_map.get(view_name.lower())):
+            targets.append(t_view)
+        for tgt in targets:
+            pair = tuple(sorted((src_entry, tgt)))
+            if pair in seen:
+                continue
+            seen.add(pair)
+            items.append((_slug(f"back:{pair[0]}:{pair[1]}", "rel"), pair))
+    return items
+
+
 def _apply_plan(
     client: DataplexClient,
     plan: Mapping[str, Any],
@@ -788,7 +849,9 @@ def _apply_plan(
     glossary_id: str,
     entry_group_id: str,
     project_number: str = "",
-) -> dict[str, int]:
+    prune: bool = False,
+    grouping_entry_type: str = ENTRY_TYPE_IDS["grouping"],
+) -> dict[str, Any]:
     parent = f"projects/{project}/locations/{location}"
     g_name = plan["glossary_name"]
     eg_name = plan["entry_group_name"]
@@ -870,6 +933,7 @@ def _apply_plan(
             return name.replace(f"projects/{project}/", f"projects/{resolved_project_number}/")
         return name
 
+    planned_link_ids = {link["id"] for link in (*plan["definition_links"], *plan["related_links"])}
     for link in (*plan["definition_links"], *plan["related_links"]):
         body = {
             **link["body"],
@@ -883,32 +947,41 @@ def _apply_plan(
     # Back-links to existing Looker-synced Explore and View entries discovered via searchEntries.
     explores_map, views_map = client.discover_looker_entries(project, location)
     backlinks = 0
-    seen_bl: set[tuple[str, str]] = set()
-    for src_entry, exp_id, view_name in plan["explore_links_needed"]:
-        exp_key = exp_id.lower()
-        targets: list[str] = []
-        if t_exp := explores_map.get(exp_key) or explores_map.get(exp_key.split("::", 1)[-1]):
-            targets.append(t_exp)
-        if view_name and (t_view := views_map.get(view_name.lower())):
-            targets.append(t_view)
-        for tgt in targets:
-            pair = tuple(sorted((src_entry, tgt)))
-            if pair in seen_bl:
-                continue
-            seen_bl.add(pair)
-            ok = client.create_entry_link(
+    for link_id, pair in _planned_backlinks(plan, explores_map, views_map):
+        planned_link_ids.add(link_id)
+        ok = client.create_entry_link(
+            eg_name,
+            link_id,
+            {
+                "entryLinkType": REL_LINK_TYPE,
+                "entryReferences": [
+                    {"name": pair[0], "type": "UNSPECIFIED"},
+                    {"name": pair[1], "type": "UNSPECIFIED"},
+                ],
+            },
+        )
+        if ok:
+            backlinks += 1
+
+    pruned_links = pruned_entries = 0
+    if prune:
+        if not plan["entries"]:
+            print("warning: refusing --prune because planned entries list is empty", file=sys.stderr)
+        else:
+            dataplex_eg = f"projects/{project}/locations/{location}/entryGroups/@dataplex"
+            stale_links, stale_entries = client.find_stale(
                 eg_name,
-                _slug(f"back:{pair[0]}:{pair[1]}", "rel"),
-                {
-                    "entryLinkType": REL_LINK_TYPE,
-                    "entryReferences": [
-                        {"name": pair[0], "type": "UNSPECIFIED"},
-                        {"name": pair[1], "type": "UNSPECIFIED"},
-                    ],
-                },
+                dataplex_eg,
+                {entry["id"] for entry in plan["entries"]},
+                planned_link_ids,
+                set(plan["entry_types"].values()) | {grouping_entry_type},
             )
-            if ok:
-                backlinks += 1
+            for name in stale_links:
+                if client.delete_resource(name):
+                    pruned_links += 1
+            for name in stale_entries:
+                if client.delete_resource(name):
+                    pruned_entries += 1
 
     return {
         "categories": len(plan["categories"]),
@@ -920,6 +993,8 @@ def _apply_plan(
         "related_links": len(plan["related_links"]),
         "looker_backlinks": backlinks,
         "skipped_links": client.skipped_links,
+        "pruned_links": pruned_links,
+        "pruned_entries": pruned_entries,
     }
 
 
@@ -972,7 +1047,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Looker web base URL used to expand relative URLs (defaults to LOOKERSDK_BASE_URL)",
     )
     parser.add_argument("--gcp-token", help="Optional OAuth access token (else GOOGLE_OAUTH_ACCESS_TOKEN / gcloud)")
-    parser.add_argument("--dry-run", action="store_true", help="Print planned payloads summary without calling Dataplex")
+    parser.add_argument("--dry-run", action="store_true", help="Print planned payloads summary without mutating Dataplex")
+    parser.add_argument(
+        "--prune",
+        action="store_true",
+        help="Delete stale EntryLinks and managed entries removed from LookML (never deletes Glossary terms; combine with --dry-run to preview stale items)",
+    )
     args = parser.parse_args(argv)
     if not args.project:
         parser.error("--project (or GCP_PROJECT_ID) is required")
@@ -1006,7 +1086,31 @@ def main(argv: Sequence[str] | None = None) -> int:
     }
 
     if args.dry_run:
-        print(json.dumps({"dry_run": True, "summary": summary, "sample_entry": plan["entries"][0] if plan["entries"] else None}, indent=2))
+        out: dict[str, Any] = {
+            "dry_run": True,
+            "summary": summary,
+            "sample_entry": plan["entries"][0] if plan["entries"] else None,
+        }
+        if args.prune:
+            client = DataplexClient(_resolve_token(args.gcp_token))
+            dataplex_eg = f"projects/{args.project}/locations/{args.location}/entryGroups/@dataplex"
+            planned_link_ids = {
+                link["id"] for link in (*plan["definition_links"], *plan["related_links"])
+            }
+            explores_map, views_map = client.discover_looker_entries(args.project, args.location)
+            planned_link_ids.update(
+                link_id for link_id, _ in _planned_backlinks(plan, explores_map, views_map)
+            )
+            stale_links, stale_entries = client.find_stale(
+                plan["entry_group_name"],
+                dataplex_eg,
+                {entry["id"] for entry in plan["entries"]},
+                planned_link_ids,
+                set(plan["entry_types"].values()) | {args.grouping_entry_type},
+            )
+            out["stale_links"] = stale_links
+            out["stale_entries"] = stale_entries
+        print(json.dumps(out, indent=2))
         return 0
 
     client = DataplexClient(_resolve_token(args.gcp_token))
@@ -1018,6 +1122,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         glossary_id=args.glossary,
         entry_group_id=args.entry_group,
         project_number=args.project_number,
+        prune=args.prune,
+        grouping_entry_type=args.grouping_entry_type,
     )
     print(json.dumps({"dry_run": False, "applied": applied}, indent=2))
     return 0
