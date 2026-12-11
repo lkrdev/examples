@@ -1003,7 +1003,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     src = parser.add_mutually_exclusive_group(required=True)
     src.add_argument("--path", help="Path to local LookML project directory")
     src.add_argument("--links-json", help="Path to pre-generated `lkr parse lookml-to-links` JSON")
-    parser.add_argument("--lkr-cmd", default="uvx --from lkr-dev-cli[parse]>=0.0.73 lkr", help="lkr CLI command prefix")
+    parser.add_argument("--lkr-cmd", default="uvx --from lkr-dev-cli[parse]>=0.0.74 lkr", help="lkr CLI command prefix")
     parser.add_argument("--project-name", help="Optional LookML project name override for IDE links")
     parser.add_argument(
         "--project",

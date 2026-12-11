@@ -1,6 +1,6 @@
 # LookML Grouping Links (Knowledge Catalog + Looker Extension)
 
-Two-fold example built on `lkr parse lookml-to-links` (`lkr-dev-cli>=0.0.73`):
+Two-fold example built on `lkr parse lookml-to-links` (`lkr-dev-cli>=0.0.74`):
 
 1. **Knowledge Catalog sync (`sync_kc.py`)** + example merge-to-main workflow (`.github/workflows/sync-lookml-kc.yml`) — promotes groupings, Explore Quick Start `query:` blocks, and LookML fields into first-class searchable Dataplex Knowledge Catalog entries, Business Glossary categories/terms, full Looker URLs, and `EntryLinks` back to Looker-synced Explore and View entries.
 2. **Looker Extension (`extension/`)** — TypeScript React shell using `@looker/extension-sdk` (not `@looker/extension-sdk-react`), `swr` (re-fetch on tab focus with a non-flickering loading bar), and self-hosted Pyodide running `lkr.parse.links` + `render_links_html()` directly in the browser.
@@ -48,7 +48,7 @@ Copy [`.env.example`](./.env.example) to `.env` and pass it to `uv run --env-fil
 | `SCHEMA_CACHE_TTL_SECONDS` | — | Optional | — | `3600` |
 | `ADK_REFRESH_SCHEMAS` | — | Optional | — | Set `1` to bypass cached explore schemas |
 | `ADK_SKIP_WARMUP` | — | Optional | — | Set `1` to skip startup `system=LOOKER` cache warmup |
-| `LKR_VERSION` | — | — | Optional | `0.0.73` (build-time `DefinePlugin`) |
+| `LKR_VERSION` | — | — | Optional | `0.0.74` (build-time `DefinePlugin`) |
 | `PYODIDE_CDN_BASE` | — | — | Optional | `https://cdn.lkr.dev/examples/pyodide/<.pyodide-version>` |
 
 *(All `adk_agent/` and `sync_kc.py` variables can also come straight from your shell or `--env-file`. The browser extension itself uses no runtime GCP/Looker env vars.)*
@@ -101,7 +101,7 @@ Supported env defaults: `GCP_PROJECT_ID`, optional `GCP_PROJECT_NUMBER` (skips t
 
 ### CI/CD Workflow (Merge to `main`)
 
-Copy [`lookml-grouping-links/.github/workflows/sync-lookml-kc.yml`](./.github/workflows/sync-lookml-kc.yml) into `<your-lookml-repo>/.github/workflows/` and copy `sync_kc.py` into that repo (or adjust `SYNC_SCRIPT`). It uses keyless GCP Workload Identity Federation (`google-github-actions/auth@v2`), runs `uvx --from "lkr-dev-cli[parse]>=0.0.73" lkr parse lookml-to-links`, and syncs on push to `main` whenever `**.lkml` or `manifest.lkml` changes.
+Copy [`lookml-grouping-links/.github/workflows/sync-lookml-kc.yml`](./.github/workflows/sync-lookml-kc.yml) into `<your-lookml-repo>/.github/workflows/` and copy `sync_kc.py` into that repo (or adjust `SYNC_SCRIPT`). It uses keyless GCP Workload Identity Federation (`google-github-actions/auth@v2`), runs `uvx --from "lkr-dev-cli[parse]>=0.0.74" lkr parse lookml-to-links`, and syncs on push to `main` whenever `**.lkml` or `manifest.lkml` changes.
 
 Required GitHub config:
 - **Secrets:** `GCP_PROJECT_ID`, `GCP_WORKLOAD_IDENTITY_PROVIDER`
@@ -174,7 +174,7 @@ npm run build
 To self-host, uncomment `file: "dist/bundle.js"` in `manifest.lkml` and upload `dist/bundle.js` into your Looker project (or uncomment `url: "https://localhost:8080/bundle.js"` and run `npm run dev` for local HTTPS dev).
 
 Optional build-time overrides:
-- `LKR_VERSION=0.0.73` (default)
+- `LKR_VERSION=0.0.74` (default)
 - `PYODIDE_CDN_BASE=https://cdn.lkr.dev/examples/pyodide/<version>` (defaults to repo root `.pyodide-version`)
 
 ### Pyodide CDN Mirror Workflow
