@@ -75,11 +75,10 @@ function projectFromRoute(route?: string | null): string {
 }
 
 function prefixFromRoute(route?: string | null): string | null {
-  if (!route) return null;
-  const [, queryPart = ""] = route.split("?", 2);
-  const params = new URLSearchParams(queryPart);
-  if (!params.has("prefix")) return null;
-  return (params.get("prefix") || "").trim();
+  const q = route ? route.indexOf("?") : -1;
+  if (q < 0) return null;
+  const params = new URLSearchParams(route!.slice(q + 1));
+  return params.has("prefix") ? (params.get("prefix") || "").trim() : null;
 }
 
 function parseTagPrefixes(raw: string): string[] | undefined {
@@ -214,7 +213,6 @@ const App: React.FC = () => {
   const [renderError, setRenderError] = useState("");
   const [loadingStage, setLoadingStage] = useState("");
   const [pendingExplores, setPendingExplores] = useState<PendingExplore[]>([]);
-  const lastHtmlRef = useRef("");
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const routeHadProjectRef = useRef(false);
 
@@ -319,11 +317,7 @@ const App: React.FC = () => {
       activePrefixes,
     )
       .then((html) => {
-        if (cancelled) return;
-        if (html !== lastHtmlRef.current) {
-          lastHtmlRef.current = html;
-          setActiveHtml(html);
-        }
+        if (!cancelled) setActiveHtml((prev) => (prev === html ? prev : html));
       })
       .catch((err: unknown) => {
         if (!cancelled) {
