@@ -189,7 +189,7 @@ def _mcp_header_provider(_ctx: Any = None) -> dict[str, str]:
 
 
 def _run_lkr(args: list[str]) -> dict[str, Any]:
-    cmd = ["lkr", *(["--dev"] if _is_dev() else []), *args]
+    cmd = ["uvx", "--from", "lkr-dev-cli>=0.0.73", "lkr", *(["--dev"] if _is_dev() else []), *args]
     try:
         res = subprocess.run(
             cmd, check=False, capture_output=True, text=True, timeout=60
@@ -644,9 +644,9 @@ def lkr_schema_validate(model: str, explore: str, query_json: str) -> dict[str, 
 
 
 def _skill_notes() -> str:
-    skills_dir = os.environ.get("LOOKER_SKILLS_DIR", "").strip()
-    if not skills_dir:
-        return ""
+    skills_dir = os.environ.get("LOOKER_SKILLS_DIR", "").strip() or str(
+        Path(__file__).resolve().parent.parent / ".agents" / "skills"
+    )
     chunks = []
     for rel in SKILL_FILES:
         p = Path(skills_dir) / rel

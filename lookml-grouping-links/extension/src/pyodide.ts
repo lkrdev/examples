@@ -139,6 +139,7 @@ export async function renderLookmlLinksHtml(
   projectName: string,
   hostOrigin: string,
   onStage?: (stage: string) => void,
+  tagPrefixes?: string[],
 ): Promise<string> {
   const pyodide = await ensurePyodideReady(onStage);
   const nonce = getDocumentNonce();
@@ -146,10 +147,14 @@ export async function renderLookmlLinksHtml(
   pyodide.globals.set("_project_name", projectName);
   pyodide.globals.set("_base_url", hostOrigin);
   pyodide.globals.set("_nonce", nonce);
+  pyodide.globals.set(
+    "_tag_prefixes_json",
+    tagPrefixes?.length ? JSON.stringify(tagPrefixes) : "",
+  );
   try {
     onStage?.("Linking groupings and fields…");
     await pyodide.runPythonAsync(
-      "_links_result = _prepare_links(_api_payload_json, _project_name)",
+      "_links_result = _prepare_links(_api_payload_json, _project_name, json.loads(_tag_prefixes_json) if _tag_prefixes_json else None)",
     );
     onStage?.("Rendering grouping map…");
     let html = await pyodide.runPythonAsync(
@@ -166,6 +171,7 @@ export async function renderLookmlLinksHtml(
     pyodide.globals.delete("_project_name");
     pyodide.globals.delete("_base_url");
     pyodide.globals.delete("_nonce");
+    pyodide.globals.delete("_tag_prefixes_json");
     await pyodide.runPythonAsync("globals().pop('_links_result', None)");
   }
 }

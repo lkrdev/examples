@@ -50,7 +50,7 @@ jobs:
 
       - name: Parse LookML groupings and links
         run: |
-          uvx --from "lkr-dev-cli>=${{ env.LKR_VERSION }}" lkr parse lookml-to-links \
+          uvx --from "lkr-dev-cli[parse]>=${{ env.LKR_VERSION }}" lkr parse lookml-to-links \
             --path . \
             --exclude-hidden \
             --include-data-dictionary \

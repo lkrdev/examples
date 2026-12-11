@@ -1,0 +1,13 @@
+{
+  "skills": {
+    "lookml-grouping-linking": {
+      "commit": "cafac79df526109b88673885657c8e46b21b3d86",
+      "computedHash": "d326d085abc04e79d59839865eedf71c07005341a5f68feb3830d3481865b87d",
+      "installMode": "copy",
+      "skillPath": "skills/lookml-grouping-linking/SKILL.md",
+      "source": "lkrdev/cli",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}

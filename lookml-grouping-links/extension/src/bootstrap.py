@@ -82,10 +82,12 @@ def _normalize_api_payload(raw):
     return data
 
 
-def _prepare_links(raw_json, project_name):
+def _prepare_links(raw_json, project_name, tag_prefixes=None):
     payload = _normalize_api_payload(json.loads(raw_json))
-    return build_lookml_links(
-        payload,
-        include_data_dictionary=True,
-        project_name=project_name or None,
-    )
+    kwargs = {
+        "include_data_dictionary": True,
+        "project_name": project_name or None,
+    }
+    if tag_prefixes:
+        kwargs["tag_prefixes"] = tuple(tag_prefixes)
+    return build_lookml_links(payload, **kwargs)
