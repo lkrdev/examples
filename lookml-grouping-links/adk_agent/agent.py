@@ -188,17 +188,6 @@ def _mcp_header_provider(_ctx: Any = None) -> dict[str, str]:
     return {}
 
 
-def _clean_stderr(stderr: str) -> str:
-    lines = [
-        ln.strip()
-        for ln in stderr.splitlines()
-        if ln.strip()
-        and "Using API key authentication" not in ln
-        and not ln.lstrip().startswith(("╭", "│", "╰", "❱"))
-    ]
-    return "\n".join(lines[-5:])[:1000]
-
-
 def _run_lkr(args: list[str]) -> dict[str, Any]:
     cmd = ["lkr", *(["--dev"] if _is_dev() else []), *args]
     try:
@@ -209,7 +198,7 @@ def _run_lkr(args: list[str]) -> dict[str, Any]:
         return {"error": f"Failed to run {' '.join(cmd)}: {exc}"}
     stdout = res.stdout.strip()
     if res.returncode != 0:
-        return {"error": stdout[:2000] or _clean_stderr(res.stderr) or f"exit {res.returncode}"}
+        return {"error": stdout[:2000] or (res.stderr or "").strip()[:1000] or f"exit {res.returncode}"}
     return {"output": stdout}
 
 

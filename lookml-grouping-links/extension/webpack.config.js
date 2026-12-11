@@ -5,7 +5,7 @@ const webpack = require("webpack");
 const pyodideVersion = fs
   .readFileSync(path.resolve(__dirname, "../../.pyodide-version"), "utf8")
   .trim();
-const lkrVersion = process.env.LKR_VERSION || "0.0.72";
+const lkrVersion = process.env.LKR_VERSION || "0.0.73";
 const pyodideCdnBase =
   process.env.PYODIDE_CDN_BASE ||
   `https://cdn.lkr.dev/examples/pyodide/${pyodideVersion}`;
