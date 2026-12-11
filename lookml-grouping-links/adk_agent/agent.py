@@ -52,10 +52,12 @@ import re
 import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import date
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlsplit, urlunsplit
 
+import jsonschema
 import requests
 from google.adk.agents import LlmAgent
 from google.adk.tools.mcp_tool import McpToolset
@@ -76,18 +78,21 @@ _LINK_REL_RE = re.compile(
 )
 _MCP_ALLOWED_TOOLS = ["query", "get_field_value_suggestions"]
 _ENTRY_CACHE: dict[str, dict[str, Any]] = {}
+_ENTRY_BY_ID: dict[str, str] = {}
+_LINKS_CACHE: dict[tuple[str, str], dict[str, Any]] = {}
 _MCP_TOKEN_CACHE: dict[str, Any] = {"token": "", "expires_at": 0.0}
 _WARMED = False
 
 QUERY_RULES = """
 Mandatory workflow:
-1. Call search_entities to find matching LookML fields, Quick Starts, and groupings/concepts.
-2. Call lookup_entry_links on top hits to get relation types (definition, filtered_measure, equivalent_measure, similar_measure, date_measure, used_in_query, cross_grouping) and resolved peer metadata (model, explore, canonical_field, filters, concepts).
+1. Call search_entities once (or parallel searches if needed) to find matching LookML fields, Quick Starts, and groupings/concepts.
+2. Batch independent lookup_entry_links calls in parallel to get relation types (definition, filtered_measure, equivalent_measure, similar_measure, date_measure, used_in_query, cross_grouping) and resolved peer metadata — stop once KC gives the fields and explore you need.
 3. Use the model and explore from KC directly (format `model::explore`). Never treat a view name as an explore name or call Looker MCP discovery tools.
 4. Call lkr_schema_generate(model, explore) ONLY for the target explore(s) you plan to query — skip unrelated explores.
 5. Call lkr_schema_validate(model, explore, query_json) and fix every error until valid=true.
    - If a KC field is rejected by lkr_schema_validate, do NOT silently substitute dynamic_fields or a different measure; report the exact mismatch.
 6. Only after valid=true, execute the query with Looker MCP `query`.
+   - Batch requested metrics into one query per explore; do not run redundant verification queries once requested explores return valid rows.
    - Call `get_field_value_suggestions` ONLY when filtering a string dimension whose exact literal value isn't already confirmed by KC or the schema.
    - If Looker MCP returns HTTP 401/403, stop immediately and report the auth error; do not retry.
 7. Report returned rows, errors, and catalog links truthfully.
@@ -97,7 +102,7 @@ Disambiguation & follow-on links:
 - After answering a data question, suggest 1–3 brief follow-on questions grounded in real KC-linked fields, groupings, dates, or Quick Starts you retrieved.
 
 Filter expressions (query body "filters", NO outer LookML quotes):
-- Dates: "12 months", "this year", "30 days", "2025/01/01 to 2025/12/31".
+- Dates: "12 months", "this year", "30 days", "YYYY/MM/DD to YYYY/MM/DD".
 - Strings: "Complete", "A,B" (OR, no space after comma unless literal), "%cancel%".
 - Exclusions & nulls: "-Cancelled", "-Cancelled,-Returned", "NULL", "-NULL", "NOT NULL".
 
@@ -267,17 +272,24 @@ def _link_relation(link_name: str, fallback_type: str) -> str:
     return fallback_type.rsplit("/", 1)[-1]
 
 
+def _remember_entry_id(entry_name: str) -> str:
+    short_id = entry_name.rsplit("/", 1)[-1]
+    _ENTRY_BY_ID[short_id] = entry_name
+    return short_id
+
+
 def _get_entry_summary(entry_name: str) -> dict[str, Any]:
     """Fetch and cache compact metadata for a KC entry (`view=ALL`)."""
+    short_id = _remember_entry_id(entry_name)
     if entry_name in _ENTRY_CACHE:
         return _ENTRY_CACHE[entry_name]
     if "/glossaries/" in entry_name:
-        summary = {"name": entry_name, "entry_type": "glossary-term", "id": entry_name.rsplit("/", 1)[-1]}
+        summary = {"id": short_id, "entry_type": "glossary-term"}
         _ENTRY_CACHE[entry_name] = summary
         return summary
     payload = _kc_request("GET", entry_name, params={"view": "ALL"})
     if isinstance(payload, str):
-        return {"name": entry_name, "id": entry_name.rsplit("/", 1)[-1]}
+        return {"id": short_id}
     src = payload.get("entrySource") or {}
     meta: dict[str, Any] = {}
     for ak, av in (payload.get("aspects") or {}).items():
@@ -285,7 +297,7 @@ def _get_entry_summary(entry_name: str) -> dict[str, Any]:
             meta = av["data"]
             break
     summary = {
-        "name": entry_name,
+        "id": short_id,
         "entry_type": str(payload.get("entryType") or "").rsplit("/", 1)[-1],
         "display_name": src.get("displayName"),
         **{
@@ -300,56 +312,102 @@ def _get_entry_summary(entry_name: str) -> dict[str, Any]:
     return summary
 
 
+def _concept_stub_to_term(entry_name: str) -> str | None:
+    """Map an unlinked `concept-*` wrapper entry to its sibling `term-*` glossary entry."""
+    m = re.match(
+        r"^(projects/[^/]+/locations/[^/]+)/entryGroups/([^/]+)/entries/concept-(.+)$",
+        entry_name,
+    )
+    if not m:
+        return None
+    prefix, group_id, slug = m.groups()
+    return f"{prefix}/entryGroups/@dataplex/entries/{prefix}/glossaries/{group_id}/terms/term-{slug}"
+
+
+def _fetch_entry_links(entry: str, link_type: str) -> tuple[list[dict[str, Any]] | None, str]:
+    """Auto-paginate up to 3 pages of Dataplex `GET :lookupEntryLinks` (`pageSize=10` API cap)."""
+    raw_links: list[dict[str, Any]] = []
+    page_token = ""
+    for _ in range(3):
+        params: dict[str, Any] = {"entry": entry, "pageSize": 10}
+        if link_type:
+            params["entryLinkTypes"] = (
+                link_type
+                if "/" in link_type
+                else f"projects/dataplex-types/locations/global/entryLinkTypes/{link_type}"
+            )
+        if page_token:
+            params["pageToken"] = page_token
+        payload = _kc_request("GET", ":lookupEntryLinks", params=params)
+        if isinstance(payload, str):
+            return None, payload
+        raw_links.extend(payload.get("entryLinks") or [])
+        page_token = payload.get("nextPageToken") or ""
+        if not page_token:
+            break
+    return raw_links, ""
+
+
 def lookup_entry_links(
     entry: str,
     link_type: str = "",
-    page_size: int = 10,
-    page_token: str = "",
 ) -> dict[str, Any]:
-    """Follow Dataplex `GET :lookupEntryLinks` and resolve peer entry metadata."""
-    params: dict[str, Any] = {
-        "entry": entry,
-        "pageSize": max(1, min(page_size, 10)),
-    }
-    if lt := link_type.strip():
-        params["entryLinkTypes"] = (
-            lt
-            if "/" in lt
-            else f"projects/dataplex-types/locations/global/entryLinkTypes/{lt}"
-        )
-    if pt := page_token.strip():
-        params["pageToken"] = pt
-    payload = _kc_request("GET", ":lookupEntryLinks", params=params)
-    if isinstance(payload, str):
-        return {"error": payload}
-    raw_links = payload.get("entryLinks") or []
+    """Follow Dataplex `GET :lookupEntryLinks` (auto-paged), resolving compact peer metadata."""
+    resolved = _ENTRY_BY_ID.get(entry, entry)
+    lt = link_type.strip()
+    cache_key = (resolved, lt)
+    if cache_key in _LINKS_CACHE:
+        return _LINKS_CACHE[cache_key]
+    raw_links, err = _fetch_entry_links(resolved, lt)
+    if raw_links is None:
+        return {"error": err}
+    if not raw_links and (term_entry := _concept_stub_to_term(resolved)):
+        term_links, term_err = _fetch_entry_links(term_entry, lt)
+        if term_links:
+            resolved = term_entry
+            raw_links = term_links
+        elif term_err:
+            err = term_err
+    high_signal: list[tuple[str, dict[str, Any]]] = []
+    peer_count = 0
+    for el in raw_links:
+        rel = _link_relation(str(el.get("name") or ""), str(el.get("entryLinkType") or ""))
+        if rel == "grouping_peer":
+            peer_count += 1
+            continue
+        high_signal.append((rel, el))
     peer_names = list(
         dict.fromkeys(
             r["name"]
-            for el in raw_links
+            for _, el in high_signal
             for r in (el.get("entryReferences") or [])
-            if r.get("name") and r["name"] != entry
+            if r.get("name") and r["name"] != resolved
         )
     )
-    # ponytail: capped thread pool for peer metadata lookups (<=10 links/page); cached per process.
+    # ponytail: capped thread pool for peer metadata lookups (<=30 links); cached per process.
     peers: dict[str, dict[str, Any]] = {}
     if peer_names:
         with ThreadPoolExecutor(max_workers=6) as pool:
             peers = dict(zip(peer_names, pool.map(_get_entry_summary, peer_names)))
     links = [
         {
-            "relation": _link_relation(str(el.get("name") or ""), str(el.get("entryLinkType") or "")),
+            "relation": rel,
             "peers": [
                 peers[r["name"]]
                 for r in (el.get("entryReferences") or [])
-                if r.get("name") and r["name"] != entry and r["name"] in peers
+                if r.get("name") and r["name"] != resolved and r["name"] in peers
             ],
         }
-        for el in raw_links
+        for rel, el in high_signal
     ]
-    out: dict[str, Any] = {"entry": entry, "count": len(links), "entry_links": links}
-    if npt := payload.get("nextPageToken"):
-        out["next_page_token"] = npt
+    out: dict[str, Any] = {
+        "entry_id": _remember_entry_id(resolved),
+        "count": len(links),
+        "entry_links": links,
+    }
+    if peer_count:
+        out["omitted_grouping_peers"] = peer_count
+    _LINKS_CACHE[cache_key] = out
     return out
 
 
@@ -373,9 +431,10 @@ def search_entities(
     for item in payload.get("results") or []:
         entry = item.get("dataplexEntry") or {}
         src = entry.get("entrySource") or {}
+        full_name = str(entry.get("name") or "")
         hits.append(
             {
-                "name": entry.get("name"),
+                "id": _remember_entry_id(full_name),
                 "entry_type": str(entry.get("entryType") or "").rsplit("/", 1)[-1],
                 "display_name": src.get("displayName"),
                 "description": str(src.get("description") or "")[:300],
@@ -425,7 +484,7 @@ def _write_cached_schema(model: str, explore: str, schema_text: str, kc_update_t
     try:
         CACHE_DIR.mkdir(parents=True, exist_ok=True)
         path = _cache_path(model, explore)
-        tmp = path.with_suffix(".tmp")
+        tmp = path.with_suffix(f".{os.getpid()}.tmp")
         payload = {
             "model": model,
             "explore": explore,
@@ -485,20 +544,38 @@ def _list_kc_explores() -> list[tuple[str, str, str]]:
     return found
 
 
+def _compact_schema_view(model: str, explore: str, schema: dict[str, Any]) -> dict[str, Any]:
+    """Project only fields and filter types needed for query authoring (~2KB vs ~23KB full schema)."""
+    body_props = ((schema.get("properties") or {}).get("body") or {}).get("properties") or {}
+    fields = ((body_props.get("fields") or {}).get("items") or {}).get("enum") or []
+    filters = {
+        k: str(v.get("$ref") or v.get("type") or "").rsplit("/", 1)[-1].removesuffix("FilterExpression")
+        for k, v in ((body_props.get("filters") or {}).get("properties") or {}).items()
+    }
+    return {
+        "model": model,
+        "explore": explore,
+        "fields": fields,
+        "filters": filters,
+        "sorts": "list of '<field> asc|desc' strings",
+        "limit": "string (default '500')",
+    }
+
+
 def _get_or_generate_schema(
     model: str, explore: str, kc_update_time: str = ""
 ) -> dict[str, Any]:
     if cached := _read_cached_schema(model, explore, kc_update_time):
-        return {"cached": True, "output": cached["schema"]}
+        return {"cached": True, "schema": json.loads(cached["schema"])}
     res = _run_lkr(["schema", "generate", "--model", model, "--explore", explore], max_chars=0)
     if "output" in res:
         try:
-            # Minify valid JSON to cut ~37% whitespace and refuse corrupt output before caching.
-            compact = json.dumps(json.loads(res["output"]), separators=(",", ":"))
+            parsed = json.loads(res["output"])
+            compact = json.dumps(parsed, separators=(",", ":"))
         except json.JSONDecodeError as exc:
             return {"error": f"lkr schema generate returned invalid JSON: {exc}"}
         _write_cached_schema(model, explore, compact, kc_update_time)
-        return {"cached": False, "output": compact}
+        return {"cached": False, "schema": parsed}
     return res
 
 
@@ -521,7 +598,7 @@ def warm_explore_schemas(callback_context: Any = None) -> None:
         res = _get_or_generate_schema(model, explore, kc_update_time)
         if res.get("cached"):
             hits += 1
-        elif "output" in res:
+        elif "schema" in res:
             generated += 1
         else:
             errors += 1
@@ -533,34 +610,42 @@ def warm_explore_schemas(callback_context: Any = None) -> None:
 
 
 def lkr_schema_generate(model: str, explore: str) -> dict[str, Any]:
-    """Load the minified JSON Schema for one model+explore (uses disk cache, else `lkr schema generate`)."""
-    return _get_or_generate_schema(model, explore)
+    """Load the compact allowed fields/filters for one model+explore (caches full schema on disk)."""
+    res = _get_or_generate_schema(model, explore)
+    if "schema" not in res:
+        return res
+    return {"cached": res["cached"], **_compact_schema_view(model, explore, res["schema"])}
 
 
 def lkr_schema_validate(model: str, explore: str, query_json: str) -> dict[str, Any]:
-    """Validate a query JSON payload via `lkr schema validate` before executing."""
+    """Validate a query JSON payload in-process against the cached JSON Schema (0 CLI cold-start)."""
     if not isinstance(query_json, str):
-        try:
-            query_json = json.dumps(query_json)
-        except (TypeError, ValueError) as exc:
-            return {"valid": False, "error": f"Failed to serialize query payload: {exc}"}
+        payload = query_json
     else:
         try:
-            json.loads(query_json)
+            payload = json.loads(query_json)
         except json.JSONDecodeError as exc:
-            return {"valid": False, "error": f"Invalid JSON query payload: {exc}"}
-    return _run_lkr(
-        [
-            "schema",
-            "validate",
-            "--model",
-            model,
-            "--explore",
-            explore,
-            "--query",
-            query_json,
-        ]
-    )
+            return {"valid": False, "errors": [f"Invalid JSON query payload: {exc}"]}
+    if not isinstance(payload, dict):
+        return {"valid": False, "errors": ["Query payload must be a JSON object."]}
+    res = _get_or_generate_schema(model, explore)
+    if "schema" not in res:
+        return {"valid": False, "errors": [res.get("error", "Schema unavailable.")]}
+    body = dict(payload["body"] if isinstance(payload.get("body"), dict) else payload)
+    if "explore" in body and "view" not in body:
+        body["view"] = body.pop("explore")
+    if isinstance(body.get("limit"), int) and not isinstance(body.get("limit"), bool):
+        body["limit"] = str(body["limit"])
+    normalized = {
+        "body": {"model": model, "view": explore, **body},
+        "result_format": payload.get("result_format", "json"),
+    }
+    validator = jsonschema.Draft202012Validator(res["schema"])
+    errs = [
+        f"{'.'.join(str(p) for p in e.absolute_path) or '$'}: {e.message}"
+        for e in validator.iter_errors(normalized)
+    ]
+    return {"valid": not errs, "errors": errs, "normalized_query": normalized}
 
 
 def _skill_notes() -> str:
@@ -594,8 +679,9 @@ _INSTRUCTION = (
 
 
 def _instruction(_ctx: Any) -> str:
-    # Callable InstructionProvider sets bypass_state_injection=True so `{var}` in SKILL.md stays literal.
-    return _INSTRUCTION
+    # Callable InstructionProvider sets bypass_state_injection=True so `{var}` in SKILL.md stays literal,
+    # and injects today's date dynamically so no-query answers never anchor to a stale year.
+    return f"Today's date is {date.today().isoformat()}.\n\n{_INSTRUCTION}"
 
 
 root_agent = LlmAgent(
