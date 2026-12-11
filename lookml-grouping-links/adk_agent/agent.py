@@ -85,17 +85,16 @@ _WARMED = False
 
 QUERY_RULES = """
 Mandatory workflow:
-1. Call search_entities once (or parallel searches if needed) to find matching LookML fields, Quick Starts, and groupings/concepts.
-2. Batch independent lookup_entry_links calls in parallel to get relation types (definition, filtered_measure, equivalent_measure, similar_measure, date_measure, used_in_query, cross_grouping) and resolved peer metadata — stop once KC gives the fields and explore you need.
-3. Use the model and explore from KC directly (format `model::explore`). Never treat a view name as an explore name or call Looker MCP discovery tools.
-4. Call lkr_schema_generate(model, explore) ONLY for the target explore(s) you plan to query — skip unrelated explores.
-5. Call lkr_schema_validate(model, explore, query_json) and fix every error until valid=true.
+1. Call search_entities once (auto-expands the top 2 hits' KC links in parallel — relation types + peer metadata). Only call lookup_entry_links if you need links for another hit not already expanded.
+2. Use the model and explore from KC directly (format `model::explore`). Never treat a view name as an explore name or call Looker MCP discovery tools.
+3. Call lkr_schema_generate(model, explore) ONLY for the target explore(s) you plan to query — skip unrelated explores.
+4. Call lkr_schema_validate(model, explore, query_json) and fix every error until valid=true.
    - If a KC field is rejected by lkr_schema_validate, do NOT silently substitute dynamic_fields or a different measure; report the exact mismatch.
-6. Only after valid=true, execute the query with Looker MCP `query`.
+5. Only after valid=true, execute the query with Looker MCP `query`.
    - Batch requested metrics into one query per explore; do not run redundant verification queries once requested explores return valid rows.
    - Call `get_field_value_suggestions` ONLY when filtering a string dimension whose exact literal value isn't already confirmed by KC or the schema.
    - If Looker MCP returns HTTP 401/403, stop immediately and report the auth error; do not retry.
-7. Report returned rows, errors, and catalog links truthfully.
+6. Report returned rows, errors, and catalog links truthfully.
 
 Disambiguation & follow-on links:
 - If the request specifies a clear metric and timeframe (or matches a Quick Start), run the query immediately and note any alternate KC-linked explore (e.g. `order_items` vs `returned_items`) in the answer — only pause to ask instead of querying when the request is genuinely underspecified (e.g. missing timeframe or metric).
@@ -413,10 +412,11 @@ def lookup_entry_links(
 
 def search_entities(
     query: str,
-    page_size: int = 8,
+    page_size: int = 6,
     page_token: str = "",
+    expand_top: int = 2,
 ) -> dict[str, Any]:
-    """Search Knowledge Catalog entries (`:searchEntries` with semantic search)."""
+    """Search Knowledge Catalog entries (`:searchEntries`) and expand the top hits' links in parallel."""
     body: dict[str, Any] = {
         "query": query,
         "pageSize": max(1, min(page_size, 20)),
@@ -440,6 +440,15 @@ def search_entities(
                 "description": str(src.get("description") or "")[:300],
             }
         )
+    to_expand = [h for h in hits[: max(0, min(expand_top, 3))] if h["id"]]
+    if to_expand:
+        with ThreadPoolExecutor(max_workers=len(to_expand)) as pool:
+            expanded = list(pool.map(lambda h: lookup_entry_links(h["id"]), to_expand))
+        for h, link_res in zip(to_expand, expanded):
+            if "entry_links" in link_res:
+                h["links"] = link_res["entry_links"]
+                if n_omit := link_res.get("omitted_grouping_peers"):
+                    h["omitted_grouping_peers"] = n_omit
     out: dict[str, Any] = {"query": query, "count": len(hits), "results": hits}
     if npt := payload.get("nextPageToken"):
         out["next_page_token"] = npt
