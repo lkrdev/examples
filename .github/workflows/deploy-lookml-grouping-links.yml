@@ -1,0 +1,84 @@
+name: Deploy LookML Grouping Links Extension to CDN
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - lookml-grouping-links/extension/**
+      - .pyodide-version
+      - .github/workflows/deploy-lookml-grouping-links.yml
+  workflow_dispatch:
+
+env:
+  RAW_BUCKET_NAME: ${{ secrets.CDN_BUCKET_NAME }}
+  TYPE: examples
+  APP_NAME: lookml-grouping-links
+
+jobs:
+  build-and-upload:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: "read"
+      id-token: "write"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Trim bucket name
+        run: echo "BUCKET_NAME=$(printf '%s' "$RAW_BUCKET_NAME" | tr -d '[:space:]')" >> "$GITHUB_ENV"
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+          cache: npm
+          cache-dependency-path: lookml-grouping-links/extension/package-lock.json
+
+      - name: Typecheck and build extension
+        working-directory: lookml-grouping-links/extension
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          project_id: ${{ secrets.GCP_PROJECT_ID }}
+
+      - name: Set up Cloud SDK
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Upload bundle to GCS (SHA + latest)
+        run: |
+          SHORT_SHA="$(printf '%s' "${{ github.sha }}" | cut -c1-7)"
+          echo "SHORT_SHA=${SHORT_SHA}" >> "$GITHUB_ENV"
+          DEST="gs://${{ env.BUCKET_NAME }}/${{ env.TYPE }}/${{ env.APP_NAME }}/${SHORT_SHA}"
+          LATEST="gs://${{ env.BUCKET_NAME }}/${{ env.TYPE }}/${{ env.APP_NAME }}/latest"
+          gcloud storage cp lookml-grouping-links/extension/dist/bundle.js "${DEST}/bundle.js"
+          gcloud storage cp lookml-grouping-links/extension/dist/bundle.js "${LATEST}/bundle.js"
+          if [ -f lookml-grouping-links/extension/dist/bundle.js.LICENSE.txt ]; then
+            gcloud storage cp lookml-grouping-links/extension/dist/bundle.js.LICENSE.txt "${DEST}/bundle.js.LICENSE.txt"
+            gcloud storage cp lookml-grouping-links/extension/dist/bundle.js.LICENSE.txt "${LATEST}/bundle.js.LICENSE.txt"
+          fi
+
+      - name: Invalidate Cloud CDN latest path
+        run: |
+          gcloud compute url-maps invalidate-cdn-cache "${{ secrets.CDN_URL_MAP }}" \
+            --project "${{ secrets.GCP_PROJECT_ID }}" \
+            --path="/${{ env.TYPE }}/${{ env.APP_NAME }}/latest/*" \
+            --async
+
+      - name: Output CDN links
+        env:
+          CDN_HOST: ${{ vars.CDN_HOST }}
+        run: |
+          {
+            echo "### LookML Grouping Links Extension CDN"
+            echo ""
+            echo "- Latest: ${CDN_HOST}/${{ env.TYPE }}/${{ env.APP_NAME }}/latest/bundle.js"
+            echo "- Pinned: ${CDN_HOST}/${{ env.TYPE }}/${{ env.APP_NAME }}/${{ env.SHORT_SHA }}/bundle.js"
+          } >> "$GITHUB_STEP_SUMMARY"
