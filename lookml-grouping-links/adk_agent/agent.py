@@ -189,7 +189,7 @@ def _mcp_header_provider(_ctx: Any = None) -> dict[str, str]:
 
 
 def _run_lkr(args: list[str]) -> dict[str, Any]:
-    cmd = ["lkr", *(["--dev"] if _is_dev() else []), *args]
+    cmd = ["uvx", "--from", "lkr-dev-cli>=0.0.73", "lkr", *(["--dev"] if _is_dev() else []), *args]
     try:
         res = subprocess.run(
             cmd, check=False, capture_output=True, text=True, timeout=60
