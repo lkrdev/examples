@@ -198,7 +198,7 @@ def _run_lkr(args: list[str]) -> dict[str, Any]:
         return {"error": f"Failed to run {' '.join(cmd)}: {exc}"}
     stdout = res.stdout.strip()
     if res.returncode != 0:
-        return {"error": stdout[:2000] or res.stderr.strip()[:1000] or f"exit {res.returncode}"}
+        return {"error": stdout[:2000] or (res.stderr or "").strip()[:1000] or f"exit {res.returncode}"}
     return {"output": stdout}
 
 
