@@ -170,7 +170,8 @@ export function App() {
         getEmbedSDK().init(host.lookerHostData?.hostUrl ?? window.location.origin)
 
         const initial = await bootSession(sdk)
-        if (cancelled) return
+        const container = embedContainerRef.current
+        if (cancelled || !container) return
         setSession(initial)
         setSelectedFields(initial.savedFields)
 
@@ -199,7 +200,7 @@ export function App() {
             .withParams({ _theme: EMBED_THEME_PARAMS._theme })
             .on('page:changed', onPageChanged)
             .on('dashboard:filters:changed', onFiltersChanged)
-            .appendTo(embedContainerRef.current!)
+            .appendTo(container)
             .build()
             .connect({ waitUntilLoaded: true }),
           fetchFilterValues(sdk, initial.model, initial.view, CONFIG.parentFilter.exploreField),
