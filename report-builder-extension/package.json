@@ -1,0 +1,28 @@
+{
+  "name": "report-builder-extension",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "develop": "webpack serve --mode development --server-type https --port 8080",
+    "build": "webpack --mode production",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint src"
+  },
+  "dependencies": {
+    "@looker/embed-sdk": "^2.0.0",
+    "@looker/extension-sdk": "^24.0.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "eslint": "^10.16.0",
+    "ts-loader": "^9.5.1",
+    "typescript": "^5.7.2",
+    "typescript-eslint": "^8.75.0",
+    "webpack": "^5.97.1",
+    "webpack-cli": "^5.1.4",
+    "webpack-dev-server": "^5.1.0"
+  }
+}
